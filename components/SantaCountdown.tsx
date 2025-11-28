@@ -1,0 +1,516 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Clock, Gift, Settings, Bell, X } from 'lucide-react';
+import { useLanguage } from '../contexts/LanguageContext';
+
+const SantaCountdown: React.FC = () => {
+  const { t } = useLanguage();
+  const [targetTime, setTargetTime] = useState<Date | null>(null);
+  const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number } | null>(null);
+  const [isSettingTime, setIsSettingTime] = useState(true);
+  const [isArriving, setIsArriving] = useState(false);
+
+  // Time Selection State
+  const [selectedHour, setSelectedHour] = useState(10);
+  const [selectedMinute, setSelectedMinute] = useState(0);
+  const [selectedPeriod, setSelectedPeriod] = useState('PM');
+
+  // Audio Refs
+  const alarmContextRef = useRef<AudioContext | null>(null);
+  const nextNoteTimeRef = useRef<number>(0);
+  const schedulerTimerRef = useRef<number | null>(null);
+  const isPlayingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!targetTime) {
+        setTimeLeft(null);
+        return;
+    }
+
+    const interval = setInterval(() => {
+      const now = new Date();
+      const diffMs = targetTime.getTime() - now.getTime();
+      
+      if (diffMs <= 0) {
+        setTimeLeft({ hours: 0, minutes: 0, seconds: 0 });
+        if (!isArriving) {
+            triggerArrival();
+        }
+        return;
+      }
+
+      const hoursLeft = Math.floor(diffMs / (1000 * 60 * 60));
+      const minutesLeft = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+      const secondsLeft = Math.floor((diffMs % (1000 * 60)) / 1000);
+
+      setTimeLeft({ hours: hoursLeft, minutes: minutesLeft, seconds: secondsLeft });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [targetTime, isArriving]);
+
+  // Clean up audio on unmount
+  useEffect(() => {
+      return () => stopAlarm();
+  }, []);
+
+  const initAudioEngine = () => {
+    // We initialize the context ON USER CLICK to bypass autoplay policies.
+    // We keep it running with a silent oscillator so the browser doesn't sleep it.
+    if (!alarmContextRef.current) {
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        const ctx = new AudioContextClass();
+        alarmContextRef.current = ctx;
+
+        // Play silent sound to keep engine hot
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.001; // Nearly silent
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+        oscillator.start();
+    } else if (alarmContextRef.current.state === 'suspended') {
+        alarmContextRef.current.resume();
+    }
+  };
+
+  const triggerArrival = () => {
+      setIsArriving(true);
+      playChristmasAlarm();
+  };
+
+  const stopAlarm = () => {
+      isPlayingRef.current = false;
+      if (schedulerTimerRef.current) {
+          window.cancelAnimationFrame(schedulerTimerRef.current);
+          schedulerTimerRef.current = null;
+      }
+      
+      if (alarmContextRef.current) {
+          alarmContextRef.current.close();
+          alarmContextRef.current = null;
+      }
+  };
+
+  const resetCountdown = () => {
+      stopAlarm();
+      setIsArriving(false);
+      setIsSettingTime(true);
+      setTargetTime(null);
+  };
+
+  // --- MUSIC ENGINE ---
+  
+  const playNote = (ctx: AudioContext, dest: AudioNode, freq: number, time: number, dur: number) => {
+      // Bell/Chime Sound (Sine + Triangle)
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.value = freq;
+      
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'triangle';
+      osc2.frequency.value = freq; // Octave higher? No, keep unison for thickness
+      
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, time);
+      gain.gain.linearRampToValueAtTime(0.4, time + 0.05); // Attack
+      gain.gain.exponentialRampToValueAtTime(0.01, time + dur); // Decay
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(dest);
+
+      osc1.start(time);
+      osc1.stop(time + dur + 0.1);
+      osc2.start(time);
+      osc2.stop(time + dur + 0.1);
+  };
+
+  const playSleighBell = (ctx: AudioContext, dest: AudioNode, time: number) => {
+      // High frequency noise burst
+      const bufferSize = ctx.sampleRate * 0.1; // 100ms
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+      }
+
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.value = 4000;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.1, time);
+      gain.gain.exponentialRampToValueAtTime(0.01, time + 0.05);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+
+      noise.start(time);
+  };
+
+  const playBlaringSiren = (ctx: AudioContext, dest: AudioNode, start: number, dur: number) => {
+      // Create a harsh, dissonant siren for the alarm
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'square'; // Adding square wave for extra harshness
+
+      // Modulator (LFO) for the "Whoop Whoop" effect
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 4; // Fast emergency pulses (4Hz)
+
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 500; // Wide pitch sweep
+
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc1.frequency);
+      lfoGain.connect(osc2.frequency);
+
+      // Base Frequencies (Dissonant interval)
+      osc1.frequency.value = 800;
+      osc2.frequency.value = 815; // Detuned
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.6, start); // Start LOUD
+      gain.gain.setValueAtTime(0.6, start + dur - 0.2);
+      gain.gain.linearRampToValueAtTime(0, start + dur);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(dest);
+
+      osc1.start(start);
+      osc2.start(start);
+      lfo.start(start);
+
+      osc1.stop(start + dur);
+      osc2.stop(start + dur);
+      lfo.stop(start + dur);
+  };
+
+  const scheduleJingleBells = (startTime: number, dest: AudioNode, ctx: AudioContext) => {
+      // Notes for Jingle Bells (Key of E? No, let's do C for simplicity/brightness, shifted up)
+      // E5 = 659.25, G5 = 783.99, C5 = 523.25, D5 = 587.33, F5 = 698.46
+      // E E E ... E E E ... E G C D E
+      const E5 = 659.25;
+      const G5 = 783.99;
+      const C5 = 523.25;
+      const D5 = 587.33;
+      const F5 = 698.46;
+      
+      const tempo = 0.3; // Seconds per beat
+
+      const sequence = [
+          // Jingle bells
+          { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 2 },
+          // Jingle bells
+          { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 2 },
+          // Jingle all the way
+          { f: E5, d: 1 }, { f: G5, d: 1 }, { f: C5, d: 1.5 }, { f: D5, d: 0.5 }, { f: E5, d: 4 },
+          // Oh what fun (F F F F)
+          { f: F5, d: 1 }, { f: F5, d: 1 }, { f: F5, d: 1 }, { f: F5, d: 1 },
+          // It is to ride (F E E E)
+          { f: F5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 0.5 }, { f: E5, d: 0.5 },
+          // In a one horse open sleigh
+          { f: E5, d: 1 }, { f: D5, d: 1 }, { f: D5, d: 1 }, { f: E5, d: 1 }, { f: D5, d: 2 }, { f: G5, d: 2 }
+      ];
+
+      let cursor = startTime;
+      
+      sequence.forEach(note => {
+          playNote(ctx, dest, note.f, cursor, note.d * tempo * 0.8); // 0.8 to leave gap
+          
+          // Add sleigh bells on every beat
+          if (note.d >= 1) {
+              playSleighBell(ctx, dest, cursor);
+              if (note.d >= 2) playSleighBell(ctx, dest, cursor + tempo);
+              if (note.d >= 4) {
+                 playSleighBell(ctx, dest, cursor + tempo * 2);
+                 playSleighBell(ctx, dest, cursor + tempo * 3);
+              }
+          }
+          
+          cursor += note.d * tempo;
+      });
+
+      return cursor - startTime;
+  };
+
+  const playChristmasAlarm = () => {
+    if (isPlayingRef.current) return;
+    
+    // Ensure context exists (it should from initAudioEngine)
+    if (!alarmContextRef.current) {
+        initAudioEngine();
+    }
+    const ctx = alarmContextRef.current!;
+    isPlayingRef.current = true;
+    
+    // Master Volume Chain
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 1.0; // Max volume pre-compressor
+    
+    // Compressor for Loudness without clipping
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -20;
+    compressor.knee.value = 30;
+    compressor.ratio.value = 12;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.25;
+
+    masterGain.connect(compressor);
+    compressor.connect(ctx.destination);
+    
+    const now = ctx.currentTime;
+    
+    // 1. PLAY BLARING ALARM (First 5 seconds)
+    playBlaringSiren(ctx, masterGain, now, 5.0);
+
+    // 2. SCHEDULE MUSIC (Starting at 5s)
+    nextNoteTimeRef.current = now + 5.0;
+
+    const scheduler = () => {
+        if (!isPlayingRef.current) return;
+
+        // Schedule notes for the next 1.5 seconds
+        // Note: The loop condition ensures we only start scheduling music once current time 
+        // approaches the delay threshold (5s).
+        while (nextNoteTimeRef.current < ctx.currentTime + 1.5) {
+            const duration = scheduleJingleBells(nextNoteTimeRef.current, masterGain, ctx);
+            nextNoteTimeRef.current += duration;
+        }
+
+        schedulerTimerRef.current = requestAnimationFrame(scheduler);
+    };
+
+    scheduler();
+  };
+
+
+  const handleSetTimer = () => {
+    // START THE ENGINE NOW!
+    initAudioEngine();
+
+    const now = new Date();
+    let targetDate = new Date();
+    
+    let hours = selectedHour;
+    if (selectedPeriod === 'PM' && hours !== 12) hours += 12;
+    if (selectedPeriod === 'AM' && hours === 12) hours = 0;
+
+    targetDate.setHours(hours, selectedMinute, 0, 0);
+
+    // If time is in the past, assume it's for tomorrow? 
+    // Wait, user might want to set a time that's technically 2 mins ago to test.
+    // Let's just set it. If it's passed, the interval will catch it immediately.
+    // But to be helpful for the actual party:
+    if (targetDate.getTime() <= now.getTime() - 60000) { // If > 1 min ago, assume tomorrow
+        targetDate.setDate(targetDate.getDate() + 1);
+    }
+
+    setTargetTime(targetDate);
+    setIsSettingTime(false);
+  };
+
+  const showHours = timeLeft && timeLeft.hours > 0;
+
+  // Render helpers
+  const hoursArray = Array.from({ length: 12 }, (_, i) => i + 1);
+  const minutesArray = Array.from({ length: 60 }, (_, i) => i);
+
+  // Dynamic Styles for arrival
+  const containerClasses = isArriving 
+    ? "bg-gradient-to-br from-red-600 to-green-600 animate-[pulse_0.5s_ease-in-out_infinite] border-yellow-400" 
+    : "bg-gradient-to-br from-slate-900/90 to-slate-800/90 border-slate-600/30";
+
+  return (
+    <div className={`${containerClasses} backdrop-blur-xl border rounded-3xl p-6 shadow-2xl relative h-full flex flex-col justify-between overflow-hidden transition-all duration-500`}>
+      
+      {/* Visual Bubbles/Sparkles for Arrival */}
+      {isArriving && (
+          <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
+             {[...Array(20)].map((_, i) => (
+                 <div 
+                    key={i}
+                    className="absolute rounded-full bg-white/30 animate-float-up"
+                    style={{
+                        left: `${Math.random() * 100}%`,
+                        width: `${Math.random() * 40 + 10}px`,
+                        height: `${Math.random() * 40 + 10}px`,
+                        animationDuration: `${Math.random() * 2 + 1}s`,
+                        animationDelay: `${Math.random() * 0.5}s`,
+                        bottom: '-50px'
+                    }}
+                 />
+             ))}
+          </div>
+      )}
+
+      {/* Decorative Icon */}
+      <div className={`absolute top-0 right-0 p-4 pointer-events-none transition-all duration-300 ${isArriving ? 'opacity-30 scale-125 animate-bounce' : 'opacity-10'}`}>
+        <Gift size={120} className="text-white" />
+      </div>
+
+      <div className="flex items-center gap-3 mb-6 border-b border-white/10 pb-4 relative z-10 shrink-0">
+        <div className={`p-2 rounded-full border transition-colors ${isArriving ? 'bg-yellow-500 border-white animate-spin' : 'bg-blue-600/20 border-blue-500/50'}`}>
+          {isArriving ? <Bell className="text-white w-6 h-6" /> : <Clock className="text-blue-300 w-6 h-6" />}
+        </div>
+        <div>
+          <h2 className="text-2xl font-bold text-white tracking-wide font-cinzel">
+            {isArriving ? t('santasEntrance') : t('santaArrival')}
+          </h2>
+          <p className={`${isArriving ? 'text-white' : 'text-blue-200/60'} text-xs uppercase tracking-wider`}>
+            {isArriving ? t('goGoGo') : t('grandEntrance')}
+          </p>
+        </div>
+        {!isSettingTime && !isArriving && (
+            <button 
+                onClick={() => setIsSettingTime(true)}
+                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-blue-200 transition-colors"
+            >
+                <Settings className="w-4 h-4" />
+            </button>
+        )}
+        {isArriving && (
+             <button 
+                onClick={resetCountdown}
+                className="ml-auto p-2 bg-black/40 hover:bg-black/60 rounded-full text-white transition-colors border border-white/20"
+                title={t('stopAlarm')}
+             >
+                 <X className="w-6 h-6" />
+             </button>
+        )}
+      </div>
+
+      <div className="flex flex-col items-center justify-center relative z-10 flex-1 w-full">
+        
+        {isSettingTime ? (
+            <div className="w-full flex flex-col items-center animate-fade-in-up">
+                <label className="block text-blue-200 text-xs font-bold mb-4 text-center uppercase tracking-widest">{t('setExactTime')}</label>
+                
+                <div className="flex items-center justify-center gap-2 mb-6 bg-black/40 p-4 rounded-2xl border border-white/10 shadow-inner">
+                    {/* Hours */}
+                    <div className="flex flex-col items-center">
+                        <span className="text-[10px] text-white/30 uppercase mb-1">{t('hour')}</span>
+                        <select 
+                            value={selectedHour}
+                            onChange={(e) => setSelectedHour(Number(e.target.value))}
+                            className="bg-transparent text-3xl font-mono text-white font-bold appearance-none outline-none text-center cursor-pointer hover:text-blue-400"
+                        >
+                            {hoursArray.map(h => <option key={h} value={h} className="bg-slate-900">{h}</option>)}
+                        </select>
+                    </div>
+                    
+                    <span className="text-2xl text-white/20 pb-4">:</span>
+
+                    {/* Minutes */}
+                    <div className="flex flex-col items-center">
+                        <span className="text-[10px] text-white/30 uppercase mb-1">{t('min')}</span>
+                        <select 
+                            value={selectedMinute}
+                            onChange={(e) => setSelectedMinute(Number(e.target.value))}
+                            className="bg-transparent text-3xl font-mono text-white font-bold appearance-none outline-none text-center cursor-pointer hover:text-blue-400"
+                        >
+                            {minutesArray.map(m => (
+                                <option key={m} value={m} className="bg-slate-900">{String(m).padStart(2, '0')}</option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="w-px h-10 bg-white/10 mx-2"></div>
+
+                    {/* AM/PM */}
+                    <div className="flex flex-col gap-1">
+                         <button 
+                            onClick={() => setSelectedPeriod('AM')}
+                            className={`text-xs font-bold px-2 py-1 rounded ${selectedPeriod === 'AM' ? 'bg-blue-500 text-white' : 'text-white/30 hover:bg-white/5'}`}
+                         >{t('am')}</button>
+                         <button 
+                            onClick={() => setSelectedPeriod('PM')}
+                            className={`text-xs font-bold px-2 py-1 rounded ${selectedPeriod === 'PM' ? 'bg-blue-500 text-white' : 'text-white/30 hover:bg-white/5'}`}
+                         >{t('pm')}</button>
+                    </div>
+                </div>
+
+                <button 
+                    onClick={handleSetTimer}
+                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-bold uppercase tracking-widest rounded-xl shadow-lg shadow-blue-900/50 transition-all active:scale-95"
+                >
+                    {t('startCountdown')}
+                </button>
+            </div>
+        ) : (
+             <div className="text-center w-full">
+                 
+                 {isArriving ? (
+                     <div className="animate-bounce">
+                         <h1 className="text-6xl font-black font-christmas text-white drop-shadow-md mb-2">{t('hoHoHo')}</h1>
+                         <p className="text-xl font-bold uppercase tracking-[0.5em] text-yellow-300">{t('itsShowtime')}</p>
+                     </div>
+                 ) : timeLeft && (
+                     <div className="flex items-end justify-center gap-2 font-mono text-white">
+                         {showHours ? (
+                            /* Layout: HH:MM */
+                            <>
+                                <div className="bg-black/40 rounded-xl p-4 min-w-[90px] border border-white/10 backdrop-blur-md">
+                                    <span className="text-5xl md:text-6xl font-bold block">{timeLeft.hours}</span>
+                                    <span className="text-[10px] text-blue-400 uppercase tracking-widest">{t('hours')}</span>
+                                </div>
+                                <span className="text-4xl mb-6 text-blue-500/50">:</span>
+                                <div className="bg-black/40 rounded-xl p-4 min-w-[90px] border border-white/10 backdrop-blur-md">
+                                    <span className="text-5xl md:text-6xl font-bold block">{String(timeLeft.minutes).padStart(2, '0')}</span>
+                                    <span className="text-[10px] text-blue-400 uppercase tracking-widest">{t('minutes')}</span>
+                                </div>
+                            </>
+                         ) : (
+                             /* Layout: MM:SS (Hours is 0) */
+                             <>
+                                <div className="bg-black/40 rounded-xl p-4 min-w-[90px] border border-white/10 backdrop-blur-md">
+                                    <span className="text-5xl md:text-6xl font-bold block">{String(timeLeft.minutes).padStart(2, '0')}</span>
+                                    <span className="text-[10px] text-blue-400 uppercase tracking-widest">{t('minutes')}</span>
+                                </div>
+                                <span className="text-4xl mb-6 text-blue-500/50">:</span>
+                                <div className="bg-black/40 rounded-xl p-4 min-w-[90px] border border-white/10 backdrop-blur-md shadow-[0_0_30px_rgba(239,68,68,0.2)]">
+                                    <span className={`text-5xl md:text-6xl font-bold block text-red-400`}>
+                                        {String(timeLeft.seconds).padStart(2, '0')}
+                                    </span>
+                                    <span className="text-[10px] text-red-400 uppercase tracking-widest">{t('seconds')}</span>
+                                </div>
+                             </>
+                         )}
+                     </div>
+                 )}
+                 {!isArriving && (
+                    <div className="mt-8 text-center">
+                        <span className="px-4 py-2 rounded-full bg-blue-500/10 text-blue-200 text-sm border border-blue-500/20 font-bold tracking-widest">
+                            {t('tMinusTo')} {selectedHour}:{String(selectedMinute).padStart(2,'0')} {selectedPeriod}
+                        </span>
+                    </div>
+                 )}
+             </div>
+        )}
+      </div>
+
+      <style>{`
+        @keyframes float-up {
+          0% { transform: translateY(0) scale(0.5); opacity: 0; }
+          20% { opacity: 0.8; }
+          100% { transform: translateY(-500px) scale(1.2); opacity: 0; }
+        }
+        .animate-float-up {
+          animation-name: float-up;
+          animation-timing-function: ease-in;
+          animation-iteration-count: infinite;
+        }
+      `}</style>
+    </div>
+  );
+};
+
+export default SantaCountdown;

@@ -1,0 +1,8 @@
+{
+  "name": "North Pole Command Center",
+  "description": "The ultimate orchestration dashboard for Christmas Eve, featuring bilingual TTS, event tracking, and Santa's countdown.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ]
+}
