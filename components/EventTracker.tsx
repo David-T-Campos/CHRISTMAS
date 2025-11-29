@@ -1,20 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EnergyLevel, EventItem } from '../types';
-import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, Unlock, X, KeyRound } from 'lucide-react';
+import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, Unlock, X, KeyRound, Globe } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { collection, doc, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, writeBatch, setDoc, getDoc } from 'firebase/firestore';
+import { translateToPortuguese } from '../services/translationService';
 
 const initialEventsData: EventItem[] = [
-  { id: '1', title: 'Guests Arrival & Cocktails', time: '6:00 PM', order: 0 },
-  { id: '2', title: 'Grand Dinner Feast', time: '7:30 PM', order: 1 },
-  { id: '3', title: 'Santa\'s Secret Entrance', time: '10:00 PM', order: 2 },
-  { id: '4', title: 'Gift Exchange', time: '10:30 PM', order: 3 },
-  { id: '5', title: 'Midnight Cocoa', time: '12:00 AM', order: 4 },
+  { id: '1', title: 'Guests Arrival & Cocktails', titlePt: 'Chegada dos Convidados e Cocktails', time: '6:00 PM', order: 0 },
+  { id: '2', title: 'Grand Dinner Feast', titlePt: 'Grande Banquete de Jantar', time: '7:30 PM', order: 1 },
+  { id: '3', title: 'Santa\'s Secret Entrance', titlePt: 'Entrada Secreta do Pai Natal', time: '10:00 PM', order: 2 },
+  { id: '4', title: 'Gift Exchange', titlePt: 'Troca de Presentes', time: '10:30 PM', order: 3 },
+  { id: '5', title: 'Midnight Cocoa', titlePt: 'Cacau da Meia-Noite', time: '12:00 AM', order: 4 },
 ];
 
 const EventTracker: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   
   // Data State
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -23,8 +24,12 @@ const EventTracker: React.FC = () => {
   
   // UI State
   const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const initializedRef = useRef(false);
+
+  // Edit Mode State (Draft)
+  const [draftEvents, setDraftEvents] = useState<EventItem[]>([]);
 
   // Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -37,7 +42,6 @@ const EventTracker: React.FC = () => {
     const q = query(collection(db, "events"), orderBy("order"));
     const unsubEvents = onSnapshot(q, (snapshot) => {
       // Only seed if empty AND it's the very first load.
-      // If user deletes all events later, we don't want to re-seed automatically.
       if (snapshot.empty && !initializedRef.current) {
         seedDatabase();
       } else {
@@ -72,7 +76,12 @@ const EventTracker: React.FC = () => {
       const batch = writeBatch(db);
       initialEventsData.forEach((evt, idx) => {
         const ref = doc(collection(db, 'events'));
-        batch.set(ref, { title: evt.title, time: evt.time, order: idx });
+        batch.set(ref, { 
+          title: evt.title, 
+          titlePt: evt.titlePt || evt.title, 
+          time: evt.time, 
+          order: idx 
+        });
       });
       await batch.commit();
     } catch (e) {
@@ -107,45 +116,109 @@ const EventTracker: React.FC = () => {
     updateGlobalState({ energyLevel: level });
   };
 
-  const handleUpdateEventField = async (id: string, field: keyof EventItem, value: string) => {
-    try {
-      const eventRef = doc(db, "events", id);
-      await updateDoc(eventRef, { [field]: value });
-    } catch (e) {
-      console.error("Update failed", e);
-    }
+  // --- Draft Mode Handlers ---
+
+  const handleUpdateDraftField = (id: string, field: keyof EventItem, value: string) => {
+    setDraftEvents(prev => prev.map(evt => 
+      evt.id === id ? { ...evt, [field]: value } : evt
+    ));
   };
 
-  const handleAddEvent = async () => {
+  const handleAddDraftEvent = () => {
+    const maxOrder = draftEvents.length > 0 ? Math.max(...draftEvents.map(e => e.order || 0)) : -1;
+    const newEvent: EventItem = {
+      id: `temp-${Date.now()}`, // Temporary ID
+      title: t('newEvent'),
+      time: '12:00 PM',
+      order: maxOrder + 1
+    };
+    setDraftEvents([...draftEvents, newEvent]);
+  };
+
+  const handleDeleteDraftEvent = (id: string) => {
+    setDraftEvents(prev => prev.filter(evt => evt.id !== id));
+  };
+
+  // --- Save Logic with Translation ---
+
+  const saveChanges = async () => {
+    setIsSaving(true);
     try {
-      const maxOrder = events.length > 0 ? Math.max(...events.map(e => e.order || 0)) : -1;
-      await addDoc(collection(db, "events"), {
-        title: t('newEvent'),
-        time: '12:00 PM',
-        order: maxOrder + 1
+      // 1. Process Translations for New/Changed Titles
+      const processedEvents = await Promise.all(draftEvents.map(async (draftEvt) => {
+        const originalEvt = events.find(e => e.id === draftEvt.id);
+        
+        // If it's a new event OR the title changed, translate it
+        const needsTranslation = !originalEvt || originalEvt.title !== draftEvt.title;
+        
+        if (needsTranslation && draftEvt.title) {
+           console.log(`Translating: ${draftEvt.title}`);
+           const translated = await translateToPortuguese(draftEvt.title);
+           return { ...draftEvt, titlePt: translated };
+        }
+        
+        // Preserve existing translation if title hasn't changed
+        return draftEvt;
+      }));
+
+      // 2. Batch Update Firestore
+      const batch = writeBatch(db);
+
+      // A. Handle Deletions (IDs in original 'events' but not in 'processedEvents')
+      const activeIds = new Set(processedEvents.map(e => e.id));
+      events.forEach(original => {
+        if (!activeIds.has(original.id)) {
+          const ref = doc(db, 'events', original.id);
+          batch.delete(ref);
+        }
       });
+
+      // B. Handle Updates and Inserts
+      processedEvents.forEach((evt, index) => {
+        // Ensure order is correct based on list position
+        const dataToSave = {
+          title: evt.title,
+          titlePt: evt.titlePt || evt.title, // Fallback if translation fails/missing
+          time: evt.time,
+          order: index
+        };
+
+        if (evt.id.startsWith('temp-')) {
+          // Create new doc
+          const newDocRef = doc(collection(db, 'events'));
+          batch.set(newDocRef, dataToSave);
+        } else {
+          // Update existing doc
+          const docRef = doc(db, 'events', evt.id);
+          batch.update(docRef, dataToSave);
+        }
+      });
+
+      await batch.commit();
+      
+      // 3. Cleanup
+      // If we deleted the current event, adjust index safely
+      if (currentEventIndex >= processedEvents.length) {
+         updateGlobalState({ currentEventIndex: Math.max(0, processedEvents.length - 1) });
+      }
+
+      setIsEditing(false);
     } catch (e) {
-      console.error("Add failed", e);
+      console.error("Save failed", e);
+      alert("Failed to save changes. Please try again.");
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleDeleteEvent = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, "events", id));
-      // Adjust index if we deleted the current or a previous event
-      if (currentEventIndex >= events.length - 1) {
-         updateGlobalState({ currentEventIndex: Math.max(0, events.length - 2) });
-      }
-    } catch (e) {
-      console.error("Delete failed", e);
-    }
-  };
 
   // --- Auth Logic ---
   const handleEditClick = () => {
     if (isEditing) {
-      setIsEditing(false);
+      // User is clicking SAVE
+      saveChanges();
     } else {
+      // User is clicking EDIT -> Open Auth
       setShowAuthModal(true);
       setAuthError(false);
       setPasswordInput('');
@@ -156,17 +229,24 @@ const EventTracker: React.FC = () => {
     e?.preventDefault();
     if (passwordInput === 'poopfart') {
       setIsEditing(true);
+      setDraftEvents([...events]); // Initialize draft with current events
       setShowAuthModal(false);
       setPasswordInput('');
       setAuthError(false);
     } else {
       setAuthError(true);
-      // Optional: shake animation or similar feedback could go here
     }
   };
 
   const currentEvent = events[currentEventIndex] || events[0];
   const nextEvent = events[currentEventIndex + 1];
+
+  // Helper to display bilingual title based on language context
+  const getDisplayTitle = (evt?: EventItem) => {
+    if (!evt) return '';
+    if (language === 'pt' && evt.titlePt) return evt.titlePt;
+    return evt.title;
+  };
 
   const getEnergyColor = (level: EnergyLevel) => {
     switch (level) {
@@ -207,36 +287,61 @@ const EventTracker: React.FC = () => {
         </div>
         <button 
             onClick={handleEditClick}
-            className={`p-2 rounded-full transition-all ${isEditing ? 'bg-green-500 text-white' : 'hover:bg-white/10 text-green-300'}`}
+            disabled={isSaving}
+            className={`p-2 rounded-full transition-all flex items-center gap-2 
+              ${isEditing 
+                ? 'bg-green-500 text-white hover:bg-green-400 shadow-[0_0_15px_rgba(34,197,94,0.4)]' 
+                : 'hover:bg-white/10 text-green-300'}`}
         >
-            {isEditing ? <Save className="w-5 h-5" /> : <Edit2 className="w-5 h-5" />}
+            {isSaving ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : isEditing ? (
+              <Save className="w-5 h-5" />
+            ) : (
+              <Edit2 className="w-5 h-5" />
+            )}
         </button>
       </div>
 
       {isEditing ? (
         <div className="flex-1 overflow-y-auto pr-2 space-y-3 mb-4 custom-scrollbar">
-            {events.map((evt) => (
-                <div key={evt.id} className="flex items-center gap-2 bg-black/20 p-2 rounded-lg border border-white/5 animate-fade-in-up">
-                    <input 
-                        value={evt.time}
-                        onChange={(e) => handleUpdateEventField(evt.id, 'time', e.target.value)}
-                        className="bg-transparent text-green-300 font-mono w-20 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors"
-                        placeholder="Time"
-                    />
-                    <input 
-                        value={evt.title}
-                        onChange={(e) => handleUpdateEventField(evt.id, 'title', e.target.value)}
-                        className="bg-transparent text-white flex-1 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors"
-                        placeholder="Event Title"
-                    />
-                    <button onClick={() => handleDeleteEvent(evt.id)} className="text-red-400 hover:text-red-300 p-1">
-                        <Trash2 className="w-4 h-4" />
-                    </button>
+            {draftEvents.map((evt) => (
+                <div key={evt.id} className="flex flex-col gap-2 bg-black/20 p-3 rounded-lg border border-white/5 animate-fade-in-up">
+                    <div className="flex items-center gap-2">
+                      <input 
+                          value={evt.time}
+                          onChange={(e) => handleUpdateDraftField(evt.id, 'time', e.target.value)}
+                          className="bg-transparent text-green-300 font-mono w-20 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors"
+                          placeholder="Time"
+                      />
+                      <input 
+                          value={evt.title}
+                          onChange={(e) => handleUpdateDraftField(evt.id, 'title', e.target.value)}
+                          className="bg-transparent text-white flex-1 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors font-bold"
+                          placeholder="Event Title (English)"
+                      />
+                      <button onClick={() => handleDeleteDraftEvent(evt.id)} className="text-red-400 hover:text-red-300 p-1">
+                          <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {/* Preview of Translation (Static while editing, updated on save) */}
+                    {evt.titlePt && (
+                      <div className="flex items-center gap-2 pl-24">
+                        <Globe className="w-3 h-3 text-blue-400/50" />
+                        <span className="text-xs text-blue-200/50 italic">{evt.titlePt}</span>
+                      </div>
+                    )}
                 </div>
             ))}
-            <button onClick={handleAddEvent} className="w-full py-2 flex items-center justify-center gap-2 text-green-400 hover:bg-green-900/30 rounded-lg text-sm border border-dashed border-green-500/30 transition-colors">
+            <button onClick={handleAddDraftEvent} className="w-full py-2 flex items-center justify-center gap-2 text-green-400 hover:bg-green-900/30 rounded-lg text-sm border border-dashed border-green-500/30 transition-colors">
                 <Plus className="w-4 h-4" /> {t('addEvent')}
             </button>
+            <div className="text-center mt-2">
+               <p className="text-[10px] text-green-400/50 flex items-center justify-center gap-1">
+                  <Zap className="w-3 h-3" />
+                  Auto-translates to Portuguese on Save
+               </p>
+            </div>
         </div>
       ) : (
         /* Events Display */
@@ -244,7 +349,9 @@ const EventTracker: React.FC = () => {
             <div className="relative pl-4 border-l-2 border-yellow-500/50 transition-all duration-300">
             <span className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]"></span>
             <p className="text-xs text-yellow-500 uppercase font-bold tracking-widest mb-1">{t('nowPlaying')}</p>
-            <h3 className="text-3xl font-christmas text-white">{currentEvent?.title || t('noEvents')}</h3>
+            <h3 className="text-3xl font-christmas text-white">
+              {getDisplayTitle(currentEvent) || t('noEvents')}
+            </h3>
             <p className="text-green-300/50 font-mono mt-1">{currentEvent?.time}</p>
             </div>
 
@@ -252,7 +359,9 @@ const EventTracker: React.FC = () => {
                 <div className="relative pl-4 border-l-2 border-green-800/50 opacity-60">
                 <span className="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-green-800"></span>
                 <p className="text-xs text-green-500 uppercase font-bold tracking-widest mb-1">{t('upNext')}</p>
-                <h3 className="text-xl font-christmas text-green-200/70">{nextEvent.title}</h3>
+                <h3 className="text-xl font-christmas text-green-200/70">
+                   {getDisplayTitle(nextEvent)}
+                </h3>
                 <p className="text-green-300/30 font-mono mt-1">{nextEvent.time}</p>
                 </div>
             ) : (

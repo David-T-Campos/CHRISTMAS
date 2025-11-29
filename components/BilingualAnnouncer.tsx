@@ -21,13 +21,7 @@ const PRUNE_CHECK_INTERVAL = 5000;  // Broadcaster checks for dead listeners eve
 const PEER_CONFIG = {
   debug: 1,
   config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:stun3.l.google.com:19302' },
-      { urls: 'stun:stun4.l.google.com:19302' },
-    ],
+    iceServers: [],
   },
 };
 

@@ -9,6 +9,7 @@ export enum EnergyLevel {
 export interface EventItem {
   id: string;
   title: string;
+  titlePt?: string; // Portuguese translation
   time?: string;
   order?: number;
 }
