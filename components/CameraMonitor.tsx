@@ -374,7 +374,8 @@ const CameraMonitor: React.FC = () => {
   // Refs
   const peerRef = useRef<Peer | null>(null);
   const silentAudioRef = useRef<HTMLAudioElement | null>(null);
-  const wakeLockRef = useRef<any>(null);
+  const wakeLockRef = useRef<any>(null); // Use any for WakeLockSentinel compatibility
+  const wantWakeLockRef = useRef<boolean>(false);
   const stealthTapRef = useRef<{ time: number }>({ time: 0 });
 
   useEffect(() => {
@@ -411,6 +412,45 @@ const CameraMonitor: React.FC = () => {
     setLocalStream(stream);
     localStreamRef.current = stream;
   };
+
+  // --- WAKE LOCK & BACKGROUND HANDLING ---
+  const requestWakeLock = useCallback(async () => {
+    if (!wantWakeLockRef.current) return;
+    try {
+        if ('wakeLock' in navigator) {
+             // Only request if not already active or released
+             if (!wakeLockRef.current || (wakeLockRef.current as any).released) {
+                 wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+                 console.log("Camera Wake Lock Acquired");
+                 
+                 wakeLockRef.current.addEventListener('release', () => {
+                     console.log("Camera Wake Lock Released");
+                     // Auto-reacquire if we still want it and document is visible
+                     if (wantWakeLockRef.current && document.visibilityState === 'visible') {
+                         requestWakeLock();
+                     }
+                 });
+             }
+        }
+    } catch (err) {
+        console.warn("Wake Lock failed", err);
+    }
+  }, []);
+
+  // Handle Visibility Change to recover state
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible' && wantWakeLockRef.current) {
+            requestWakeLock();
+            // Ensure silent audio is playing as keep-alive redundancy
+            if (silentAudioRef.current && silentAudioRef.current.paused) {
+                silentAudioRef.current.play().catch(() => {});
+            }
+        }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [requestWakeLock]);
 
   // --- FIX 1: ROBUST DATA CONNECTION WITH RECONNECT ---
   const ensureDataConnection = useCallback(async (camPeerId: string): Promise<DataConnection | null> => {
@@ -506,6 +546,7 @@ const CameraMonitor: React.FC = () => {
 
   // --- CAMERA LOGIC ---
   const enableCameraRobustness = async () => {
+    // Silent Audio Keep-Alive (Redundancy for Wake Lock)
     if (silentAudioRef.current) {
       try {
         silentAudioRef.current.volume = 0.01;
@@ -514,14 +555,10 @@ const CameraMonitor: React.FC = () => {
         console.warn("Silent audio failed", e);
       }
     }
-    if ('wakeLock' in navigator) {
-      try {
-        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
-        console.log("Wake Lock active");
-      } catch (err) {
-        console.warn("Wake Lock failed", err);
-      }
-    }
+    
+    // Request Wake Lock
+    wantWakeLockRef.current = true;
+    requestWakeLock();
   };
 
   const startCamera = async (overrideFacingMode?: 'user' | 'environment') => {
@@ -728,6 +765,7 @@ const CameraMonitor: React.FC = () => {
   };
 
   const stopCamera = () => {
+    wantWakeLockRef.current = false;
     cleanup();
     setRole('idle');
     setIsStealthMode(false);
@@ -947,6 +985,10 @@ const CameraMonitor: React.FC = () => {
               <p className="text-[10px] text-amber-400 uppercase tracking-widest mb-1 font-bold">{t('feedId')}</p>
               <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{myFeedId}</p>
             </div>
+            {/* User Warning */}
+            <p className="text-[10px] text-red-500 font-bold uppercase tracking-widest mt-2 text-right bg-black/50 p-1 rounded">
+               Do not lock screen
+            </p>
           </div>
 
           <div className="absolute bottom-32 left-0 right-0 flex items-center justify-center gap-4 px-4">
