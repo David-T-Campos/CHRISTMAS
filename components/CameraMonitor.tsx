@@ -169,17 +169,14 @@ const CameraGridItem: React.FC<{
 
           const source = ctx.createMediaStreamSource(cam.stream);
           const gain = ctx.createGain();
-          const compressor = ctx.createDynamicsCompressor();
-
-          gain.gain.value = 4.0;
-          compressor.threshold.value = -20;
-          compressor.ratio.value = 12;
-          compressor.attack.value = 0.003;
-          compressor.release.value = 0.25;
+          
+          // --- AUDIO CONFIGURATION: UNCOMPRESSED ---
+          // Removed DynamicsCompressorNode to ensure zero compression.
+          // Set gain to 1.0 (Unity) to prevent digital clipping/distortion of raw signal.
+          gain.gain.value = 1.0; 
 
           source.connect(gain);
-          gain.connect(compressor);
-          compressor.connect(ctx.destination);
+          gain.connect(ctx.destination);
           gainNodeRef.current = gain;
         }
 
@@ -191,7 +188,7 @@ const CameraGridItem: React.FC<{
           }
         }
       } catch (e) {
-        console.error("Audio Boost Engine failed:", e);
+        console.error("Audio Engine failed:", e);
       }
     };
 
@@ -568,9 +565,19 @@ const CameraMonitor: React.FC = () => {
           frameRate: { ideal: 30 }
         },
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
+          // --- AUDIO: UNCOMPRESSED / RAW ---
+          // Disabled processing to prevent "underwater" compression artifacts
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          // @ts-ignore
+          googAutoGainControl: false,
+          // @ts-ignore
+          googNoiseSuppression: false,
+          // @ts-ignore
+          googHighpassFilter: false,
+          channelCount: 2, // Stereo
+          sampleRate: 48000
         }
       });
 
@@ -672,9 +679,18 @@ const CameraMonitor: React.FC = () => {
           frameRate: { ideal: 30 }
         },
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
+          // --- AUDIO: UNCOMPRESSED / RAW ---
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          // @ts-ignore
+          googAutoGainControl: false,
+          // @ts-ignore
+          googNoiseSuppression: false,
+          // @ts-ignore
+          googHighpassFilter: false,
+          channelCount: 2,
+          sampleRate: 48000
         }
       });
 
