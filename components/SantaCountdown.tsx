@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Clock, Gift, Settings, Bell, X } from 'lucide-react';
+import { Clock, Gift, Settings, Bell, X, Loader2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
@@ -10,6 +10,7 @@ const SantaCountdown: React.FC = () => {
   const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number } | null>(null);
   const [isSettingTime, setIsSettingTime] = useState(true);
   const [isArriving, setIsArriving] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   // Time Selection State
   const [selectedHour, setSelectedHour] = useState(10);
@@ -49,6 +50,7 @@ const SantaCountdown: React.FC = () => {
         setTargetTime(null);
         setIsSettingTime(true);
       }
+      setLoading(false);
     });
 
     return () => unsubscribe();
@@ -370,6 +372,15 @@ const SantaCountdown: React.FC = () => {
   const containerClasses = isArriving 
     ? "bg-gradient-to-br from-red-600 to-green-600 animate-[pulse_0.5s_ease-in-out_infinite] border-yellow-400" 
     : "bg-gradient-to-br from-slate-900/90 to-slate-800/90 border-slate-600/30";
+
+  if (loading) {
+    return (
+        <div className="bg-gradient-to-br from-slate-900/90 to-slate-800/90 backdrop-blur-xl border border-slate-600/30 rounded-3xl p-6 shadow-2xl flex flex-col items-center justify-center h-full">
+            <Loader2 className="w-8 h-8 text-blue-400 animate-spin" />
+            <p className="text-blue-200/50 text-xs mt-2 uppercase tracking-widest">{t('syncing')}</p>
+        </div>
+    );
+  }
 
   return (
     <div className={`${containerClasses} backdrop-blur-xl border rounded-3xl p-6 shadow-2xl relative h-full flex flex-col justify-between overflow-hidden transition-all duration-500`}>
