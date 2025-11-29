@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EnergyLevel, EventItem } from '../types';
-import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2 } from 'lucide-react';
+import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, Unlock, X, KeyRound } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { collection, doc, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, writeBatch, setDoc, getDoc } from 'firebase/firestore';
@@ -25,6 +25,11 @@ const EventTracker: React.FC = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const initializedRef = useRef(false);
+
+  // Auth State
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authError, setAuthError] = useState(false);
 
   // --- Firestore Subscriptions ---
   useEffect(() => {
@@ -136,6 +141,30 @@ const EventTracker: React.FC = () => {
     }
   };
 
+  // --- Auth Logic ---
+  const handleEditClick = () => {
+    if (isEditing) {
+      setIsEditing(false);
+    } else {
+      setShowAuthModal(true);
+      setAuthError(false);
+      setPasswordInput('');
+    }
+  };
+
+  const verifyPassword = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (passwordInput === 'poopfart') {
+      setIsEditing(true);
+      setShowAuthModal(false);
+      setPasswordInput('');
+      setAuthError(false);
+    } else {
+      setAuthError(true);
+      // Optional: shake animation or similar feedback could go here
+    }
+  };
+
   const currentEvent = events[currentEventIndex] || events[0];
   const nextEvent = events[currentEventIndex + 1];
 
@@ -177,7 +206,7 @@ const EventTracker: React.FC = () => {
             </div>
         </div>
         <button 
-            onClick={() => setIsEditing(!isEditing)}
+            onClick={handleEditClick}
             className={`p-2 rounded-full transition-all ${isEditing ? 'bg-green-500 text-white' : 'hover:bg-white/10 text-green-300'}`}
         >
             {isEditing ? <Save className="w-5 h-5" /> : <Edit2 className="w-5 h-5" />}
@@ -285,6 +314,54 @@ const EventTracker: React.FC = () => {
            <Zap className="w-3 h-3 text-green-500/50" /> Live Sync Active
         </p>
       </div>
+
+      {/* Password Modal */}
+      {showAuthModal && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6 animate-fade-in">
+          <div className="w-full max-w-xs bg-gradient-to-br from-gray-900 to-black border border-white/20 rounded-2xl p-6 shadow-2xl relative">
+            <button 
+              onClick={() => setShowAuthModal(false)}
+              className="absolute top-2 right-2 p-2 text-white/30 hover:text-white transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            
+            <div className="text-center mb-6">
+              <div className="w-12 h-12 bg-red-900/30 border border-red-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
+                <Lock className="w-6 h-6 text-red-400" />
+              </div>
+              <h3 className="text-lg font-bold text-white font-cinzel">Restricted Access</h3>
+              <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">Orchestrator Clearance Required</p>
+            </div>
+
+            <form onSubmit={verifyPassword} className="space-y-4">
+              <div className="relative">
+                <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+                <input 
+                  type="password"
+                  autoFocus
+                  value={passwordInput}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    setAuthError(false);
+                  }}
+                  className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
+                    ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-white/10 focus:border-green-500'}
+                  `}
+                  placeholder="Enter Passcode"
+                />
+              </div>
+              
+              <button 
+                type="submit"
+                className="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-green-900/20 transition-all active:scale-95"
+              >
+                Unlock
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );
