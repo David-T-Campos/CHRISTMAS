@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Loader2, Signal, Radio, Zap, Power, Cast, Headphones, Maximize2, Minimize2, Users, User, Check, Lock } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Mic, Loader2, Signal, Radio, Zap, Power, Cast, Headphones, Maximize2, Minimize2, Users, User, Lock } from 'lucide-react';
 import { Peer, MediaConnection, DataConnection } from 'peerjs';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -9,10 +9,16 @@ type FeedState = 'idle' | 'starting' | 'live' | 'stopping';
 interface Listener {
     id: string;
     name: string;
-    // lastSeen is tracked in a Ref to avoid re-renders, so not needed here for UI
 }
 
-// Robust STUN configuration for local/villa networks
+// ============================================================
+// FIX #1: HEARTBEAT TIMING CONSTANTS
+// Increased timeouts to be more forgiving of network conditions
+// ============================================================
+const HEARTBEAT_INTERVAL_MS = 3000;  // Receiver sends every 3s (was implicit 2s)
+const HEARTBEAT_TIMEOUT_MS = 15000;  // Broadcaster prunes after 15s (was 5s)
+const PRUNING_CHECK_INTERVAL_MS = 5000; // Check less frequently (was 1s)
+
 const PEER_CONFIG = {
   debug: 1,
   config: {
@@ -26,10 +32,8 @@ const PEER_CONFIG = {
   },
 };
 
-// Tiny silent MP3 to trick mobile OS into keeping the app running in background
 const SILENT_MP3 = 'data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA//OEAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAEAAABIADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD//////////////////////////////////////////////////////////////////8AAAAATGF2YzU4LjkxAAAAAAAAAAAAAAAAJAAAAAAAAAAAASAAVrGhAAAAAP/zkhAAAAAAABAAIAAAAAAAUAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//OSkAAAAAAABAAAAPAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/85KQAAAAAAAQAAAA8AAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 
-// Helper to generate a short random ID
 const generateStationId = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let result = '';
@@ -47,33 +51,28 @@ interface BilingualAnnouncerProps {
 const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode, onToggleAssistantMode }) => {
   const { t } = useLanguage();
   
-  // Direct Comms State
   const [role, setRole] = useState<BroadcastRole>('broadcaster');
   const [feedState, setFeedState] = useState<FeedState>('idle');
   const [liveVolume, setLiveVolume] = useState(4.0);
   
-  // P2P State
   const [stationId, setStationId] = useState('');
   const [targetStationId, setTargetStationId] = useState('');
   const [userName, setUserName] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   
-  // Broadcaster: Listener Management
   const [listeners, setListeners] = useState<Listener[]>([]);
-  const [targetIds, setTargetIds] = useState<string[]>([]); // Empty = ALL, populated = selective
+  const [targetIds, setTargetIds] = useState<string[]>([]);
   
-  // Live Feed Audio Graph Refs
+  // Audio Refs
   const liveContextRef = useRef<AudioContext | null>(null);
   const liveStreamRef = useRef<MediaStream | null>(null);
-  const liveSourceRef = useRef<MediaElementAudioSourceNode | null>(null); // Changed to Element Source for seeking
+  const liveSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const liveGainRef = useRef<GainNode | null>(null);
   const liveCompressorRef = useRef<DynamicsCompressorNode | null>(null);
-  
-  // Receiver Drift Correction Ref
   const incomingAudioRef = useRef<HTMLAudioElement | null>(null);
-  const driftCheckIntervalRef = useRef<any>(null);
-
-  // Silent Stream Refs (for keeping connection alive during mute)
+  const driftCheckIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  
+  // Silent Stream Refs
   const silentGenContextRef = useRef<AudioContext | null>(null);
   const silentStreamRef = useRef<MediaStream | null>(null);
 
@@ -84,31 +83,45 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   
   // Heartbeat Refs
   const listenerLastSeenRef = useRef<Map<string, number>>(new Map());
-  const heartbeatIntervalRef = useRef<any>(null); // For Receiver sending
-  const pruningIntervalRef = useRef<any>(null);   // For Broadcaster checking
+  const heartbeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pruningIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Background Keep-Alive Refs
   const silentAudioRef = useRef<HTMLAudioElement | null>(null);
-  const wakeLockRef = useRef<any>(null);
+  const wakeLockRef = useRef<any>(null); // Use any for WakeLockSentinel compatibility
   const cleanupListenersRef = useRef<(() => void) | null>(null);
+  
+  // ============================================================
+  // FIX #2: AGGRESSIVE AUDIO CONTEXT RESUME
+  // Centralized function to be called on any user interaction
+  // ============================================================
+  const resumeAudioContext = useCallback(() => {
+    if (liveContextRef.current) {
+      const ctx = liveContextRef.current;
+      if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+        ctx.resume()
+          .then(() => console.log('AudioContext resumed successfully'))
+          .catch(e => console.warn('AudioContext resume failed:', e));
+      }
+    }
+  }, []);
 
   // Effect: Enforce Assistant Mode Rules
   useEffect(() => {
     if (isAssistantMode) {
         setRole('receiver');
-        // Force reset if we were broadcasting
         if (feedState === 'live' && role === 'broadcaster') {
             forceStopLiveFeed();
         }
     }
   }, [isAssistantMode]);
 
-  // Effect: Update Audio Routing when targets change (Broadcaster only)
+  // Effect: Update Audio Routing when targets change
   useEffect(() => {
       if (role === 'broadcaster' && feedState === 'live' && liveStreamRef.current) {
           updateAudioRouting();
       }
-  }, [targetIds, listeners]); // Re-run when selection changes or listeners list updates
+  }, [targetIds, listeners]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -116,8 +129,24 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       forceStopLiveFeed();
     };
   }, []);
+  
+  // ============================================================
+  // FIX #2 CONTINUED: Global interaction listeners for audio resume
+  // ============================================================
+  useEffect(() => {
+    const handleInteraction = () => resumeAudioContext();
+    
+    window.addEventListener('touchstart', handleInteraction, { passive: true });
+    window.addEventListener('click', handleInteraction, { passive: true });
+    window.addEventListener('keydown', handleInteraction, { passive: true });
+    
+    return () => {
+      window.removeEventListener('touchstart', handleInteraction);
+      window.removeEventListener('click', handleInteraction);
+      window.removeEventListener('keydown', handleInteraction);
+    };
+  }, [resumeAudioContext]);
 
-  // --- AUDIO ROUTING FOR SELECTIVE BROADCAST ---
   const updateAudioRouting = () => {
       const audioTrack = liveStreamRef.current?.getAudioTracks()[0];
       const silentTrack = silentStreamRef.current?.getAudioTracks()[0];
@@ -128,9 +157,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           const sender = call.peerConnection?.getSenders().find(s => s.track?.kind === 'audio');
           if (sender) {
               const shouldHear = targetIds.length === 0 || targetIds.includes(peerId);
-              
-              // CRITICAL FIX: Use Silent Track instead of null to keep RTP stream alive
-              // This prevents latency drift when switching back and forth
               const trackToSend = shouldHear ? audioTrack : silentTrack;
               
               sender.replaceTrack(trackToSend).catch(err => {
@@ -140,7 +166,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       });
   };
 
-  // --- HELPER: GENERATE SILENT STREAM ---
   const initSilentStream = () => {
       if (!silentGenContextRef.current) {
           const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -150,7 +175,7 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           const dst = ctx.createMediaStreamDestination();
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-          gain.gain.value = 0; // Pure silence
+          gain.gain.value = 0;
           
           osc.connect(gain);
           gain.connect(dst);
@@ -160,7 +185,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       }
   };
 
-  // --- BACKGROUND & WAKE LOCK HELPERS ---
   const enableBackgroundMode = async () => {
     if (silentAudioRef.current) {
         try {
@@ -194,10 +218,11 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       }
   };
 
-  // --- LIVE BROADCAST SYSTEM ---
-
   const toggleLiveFeed = async () => {
       if (feedState === 'starting' || feedState === 'stopping') return;
+
+      // FIX #2: Resume audio context on any state change attempt
+      resumeAudioContext();
 
       if (feedState === 'live') {
           await forceStopLiveFeed();
@@ -209,14 +234,15 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                   alert(t('enterName'));
                   return;
               }
-              // Trigger background mode IMMEDIATELY on user interaction
               enableBackgroundMode();
               startReceiver();
           }
       }
   };
 
-  // 1. BROADCASTER LOGIC (MacBook)
+  // ============================================================
+  // BROADCASTER LOGIC - With Fixed Heartbeat/Pruning
+  // ============================================================
   const startBroadcast = async () => {
       try {
           setFeedState('starting');
@@ -225,8 +251,8 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           setTargetIds([]);
           listenerLastSeenRef.current.clear();
           activeDataConnsRef.current.clear();
+          activeMediaCallsRef.current.clear();
 
-          // A. Init Audio (Mic + Silent Gen)
           const stream = await navigator.mediaDevices.getUserMedia({ 
               audio: { 
                   echoCancellation: false, 
@@ -237,9 +263,8 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
               } as any
           });
           liveStreamRef.current = stream;
-          initSilentStream(); // Setup the silent track for muting
+          initSilentStream();
 
-          // B. Generate Station ID & Init Peer
           const myId = `np-${generateStationId()}`;
           setStationId(myId);
 
@@ -247,53 +272,52 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           peerRef.current = peer;
 
           peer.on('open', (id) => {
-              console.log('My peer ID is: ' + id);
+              console.log('Broadcaster Peer ID:', id);
               setStatusMessage(t('readyForListeners'));
               setFeedState('live');
               
-              // Start Pruning Interval (Ghost Listener Killer)
+              // ============================================================
+              // FIX #1: Less aggressive pruning with longer timeout
+              // ============================================================
               pruningIntervalRef.current = setInterval(() => {
                   const now = Date.now();
                   const listenersToRemove: string[] = [];
                   
-                  // Identify dead peers
-                  listenerLastSeenRef.current.forEach((timestamp, id) => {
-                      if (now - timestamp > 5000) { // 5 seconds timeout
-                          listenersToRemove.push(id);
+                  listenerLastSeenRef.current.forEach((timestamp, listenerId) => {
+                      const timeSinceLastSeen = now - timestamp;
+                      if (timeSinceLastSeen > HEARTBEAT_TIMEOUT_MS) {
+                          console.log(`Listener ${listenerId} timed out after ${timeSinceLastSeen}ms`);
+                          listenersToRemove.push(listenerId);
                       }
                   });
 
                   if (listenersToRemove.length > 0) {
                       console.log("Pruning dead listeners:", listenersToRemove);
                       
-                      // 1. Remove from state
                       setListeners(prev => prev.filter(l => !listenersToRemove.includes(l.id)));
-                      
-                      // 2. Remove from Selective Broadcast Targets if present
                       setTargetIds(prev => prev.filter(tid => !listenersToRemove.includes(tid)));
                       
-                      // 3. Clean up connections
                       listenersToRemove.forEach(id => {
                           listenerLastSeenRef.current.delete(id);
                           
                           const dataConn = activeDataConnsRef.current.get(id);
                           if (dataConn) {
-                              dataConn.close();
+                              try { dataConn.close(); } catch(e) {}
                               activeDataConnsRef.current.delete(id);
                           }
                           
                           const mediaCall = activeMediaCallsRef.current.get(id);
                           if (mediaCall) {
-                              mediaCall.close();
+                              try { mediaCall.close(); } catch(e) {}
                               activeMediaCallsRef.current.delete(id);
                           }
                       });
                   }
-              }, 1000);
+              }, PRUNING_CHECK_INTERVAL_MS);
           });
 
           peer.on('error', (err) => {
-              console.error(err);
+              console.error('Broadcaster peer error:', err);
               setStatusMessage(t('connectionError'));
               forceStopLiveFeed();
           });
@@ -303,55 +327,92 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
              peer.reconnect();
           });
 
-          // C. Handle Incoming Listeners
+          // Handle Incoming Data Connections
           peer.on('connection', (conn) => {
-              // The receiver connects via DataChannel first with metadata
               const theirId = conn.peer;
               const theirName = conn.metadata?.name || 'Unknown Elf';
               
-              console.log(`New connection from ${theirName} (${theirId})`);
+              console.log(`New data connection from ${theirName} (${theirId})`);
               
+              // ============================================================
+              // FIX #1: Mark alive with a generous initial timestamp
+              // Add extra buffer time for initial connection setup
+              // ============================================================
+              const initialTimestamp = Date.now() + 5000; // 5s grace period
+              listenerLastSeenRef.current.set(theirId, initialTimestamp);
               activeDataConnsRef.current.set(theirId, conn);
-              listenerLastSeenRef.current.set(theirId, Date.now()); // Mark alive
 
-              // Update UI list
+              // Add to UI list
               setListeners(prev => {
                   if (prev.find(l => l.id === theirId)) return prev;
                   return [...prev, { id: theirId, name: theirName }];
               });
               setStatusMessage(`${t('newListener')}: ${theirName}`);
               
-              // Handle Heartbeats
-              conn.on('data', (data: any) => {
+              conn.on('open', () => {
+                  console.log(`Data channel open with ${theirName}`);
+                  // Update timestamp on successful open
+                  listenerLastSeenRef.current.set(theirId, Date.now());
+                  
+                  // ============================================================
+                  // FIX #3: Signal receiver we're ready, then make the call
+                  // This replaces the arbitrary 1-second timeout
+                  // ============================================================
+                  conn.send({ type: 'ready-for-call' });
+              });
+              
+              // Handle incoming messages
+              conn.on('data', (data: unknown) => {
                   if (data === 'heartbeat') {
                       listenerLastSeenRef.current.set(theirId, Date.now());
+                  } else if (typeof data === 'object' && data !== null) {
+                      const msg = data as { type?: string };
+                      if (msg.type === 'ready-to-receive') {
+                          // ============================================================
+                          // FIX #3: Make call when receiver signals ready
+                          // ============================================================
+                          if (liveStreamRef.current && peerRef.current && !activeMediaCallsRef.current.has(theirId)) {
+                              console.log(`Making call to ${theirName}`);
+                              const call = peerRef.current.call(theirId, liveStreamRef.current);
+                              activeMediaCallsRef.current.set(theirId, call);
+                              
+                              call.on('close', () => {
+                                  console.log(`Media call closed with ${theirId}`);
+                                  activeMediaCallsRef.current.delete(theirId);
+                              });
+
+                              call.on('error', (err) => {
+                                  console.error(`Media call error with ${theirId}:`, err);
+                              });
+
+                              // Apply routing after a short delay for track readiness
+                              setTimeout(updateAudioRouting, 200);
+                          }
+                      }
                   }
               });
 
+              // ============================================================
+              // FIX #1: Use conn.on('close') as primary cleanup
+              // ============================================================
               conn.on('close', () => {
-                  // Immediate cleanup if they close gracefully
+                  console.log(`Data connection closed: ${theirId}`);
                   listenerLastSeenRef.current.delete(theirId);
                   activeDataConnsRef.current.delete(theirId);
                   setListeners(prev => prev.filter(l => l.id !== theirId));
+                  setTargetIds(prev => prev.filter(tid => tid !== theirId));
+                  
+                  // Also close media call if exists
+                  const mediaCall = activeMediaCallsRef.current.get(theirId);
+                  if (mediaCall) {
+                      try { mediaCall.close(); } catch(e) {}
+                      activeMediaCallsRef.current.delete(theirId);
+                  }
               });
               
-              // Wait slightly for their peer to be ready to accept call, then CALL them
-              setTimeout(() => {
-                  if (liveStreamRef.current && peerRef.current && !activeMediaCallsRef.current.has(theirId)) {
-                      const call = peer.call(theirId, liveStreamRef.current);
-                      activeMediaCallsRef.current.set(theirId, call);
-                      
-                      call.on('close', () => {
-                          activeMediaCallsRef.current.delete(theirId);
-                          // We don't remove from listener list here, we let the DataChannel or Heartbeat handle UI logic
-                          // to prevent flickering if media reconnects
-                      });
-
-                      // Apply routing immediately if we are in selective mode
-                      // (audio tracks might need a moment to be ready)
-                      setTimeout(updateAudioRouting, 500);
-                  }
-              }, 1000);
+              conn.on('error', (err) => {
+                  console.error(`Data connection error with ${theirId}:`, err);
+              });
           });
 
       } catch (e) {
@@ -361,7 +422,9 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       }
   };
 
-  // 2. RECEIVER LOGIC (iPad/iPhone)
+  // ============================================================
+  // RECEIVER LOGIC - With Simplified Audio Pipeline
+  // ============================================================
   const startReceiver = async () => {
       if (!targetStationId) {
           setStatusMessage(t('enterStationId'));
@@ -374,179 +437,211 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           setFeedState('starting');
           setStatusMessage(t('connectingToHq'));
 
-          // A. Init Audio Engine for Output
+          // ============================================================
+          // FIX #2: Initialize AudioContext early, with immediate resume attempt
+          // ============================================================
           const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
           const ctx = new AudioContextClass({ latencyHint: 'interactive' });
           liveContextRef.current = ctx;
 
-          // --- IOS AUDIO RESURRECTION FIX ---
-          // 1. Inaudible Oscillator to keep hardware hot
-          // iOS aggressively suspends "quiet" audio contexts. We inject a faint 60Hz hum to keep the hardware pipeline active.
+          // Try to resume immediately (may work if this is from user gesture)
+          if (ctx.state === 'suspended') {
+              ctx.resume().catch(() => {});
+          }
+
+          // Keep-alive oscillator
           const keepAliveOsc = ctx.createOscillator();
           const keepAliveGain = ctx.createGain();
           keepAliveOsc.type = 'sine';
-          keepAliveOsc.frequency.value = 60; // Low rumble
-          keepAliveGain.gain.value = 0.001; // Barely audible but non-zero
+          keepAliveOsc.frequency.value = 60;
+          keepAliveGain.gain.value = 0.001;
           keepAliveOsc.connect(keepAliveGain);
           keepAliveGain.connect(ctx.destination);
           keepAliveOsc.start();
 
-          // 2. Auto-Resume Triggers for Resilience
-          const resumeAudio = () => {
-              if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
-                  ctx.resume().then(() => console.log("Audio Context Resumed via Interaction"));
+          // Auto-resume on visibility/interaction
+          const handleResume = () => {
+              if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+                  ctx.resume().then(() => console.log("AudioContext Resumed"));
               }
           };
 
           const onVisibilityChange = () => {
               if (document.visibilityState === 'visible') {
-                  resumeAudio();
+                  handleResume();
+                  // Also try to resume any paused audio element
+                  if (incomingAudioRef.current && incomingAudioRef.current.paused) {
+                      incomingAudioRef.current.play().catch(() => {});
+                  }
               }
           };
           
-          // Handle automatic system interruptions (e.g. alarm, call, lock screen)
           ctx.onstatechange = () => {
-              console.log(`Audio Context State Change: ${ctx.state}`);
-              if (ctx.state === 'interrupted') {
-                  // Attempt immediate resume if interrupted (common on lock screen)
-                  setTimeout(() => ctx.resume(), 100); 
+              console.log(`AudioContext State: ${ctx.state}`);
+              if ((ctx.state as string) === 'interrupted') {
+                  setTimeout(() => ctx.resume().catch(() => {}), 100);
               }
           };
 
-          window.addEventListener('touchstart', resumeAudio);
-          window.addEventListener('click', resumeAudio);
+          window.addEventListener('touchstart', handleResume, { passive: true });
+          window.addEventListener('click', handleResume, { passive: true });
           document.addEventListener('visibilitychange', onVisibilityChange);
 
-          // Store cleanup function
           cleanupListenersRef.current = () => {
-              window.removeEventListener('touchstart', resumeAudio);
-              window.removeEventListener('click', resumeAudio);
+              window.removeEventListener('touchstart', handleResume);
+              window.removeEventListener('click', handleResume);
               document.removeEventListener('visibilitychange', onVisibilityChange);
               try { keepAliveOsc.stop(); } catch(e) {}
               if (liveContextRef.current) liveContextRef.current.onstatechange = null;
           };
 
-          // B. Init PeerJS
+          // Initialize PeerJS
           const peer = new Peer(PEER_CONFIG);
           peerRef.current = peer;
+          
+          // Store reference to data connection for heartbeat
+          let dataConnection: DataConnection | null = null;
 
           peer.on('open', (id) => {
-              console.log('Receiver ID:', id);
-              // Connect to Broadcaster to signal presence AND send Name
+              console.log('Receiver Peer ID:', id);
+              
               const fullTargetId = `np-${targetStationId.toUpperCase()}`;
               
               const conn = peer.connect(fullTargetId, { 
                   reliable: true,
-                  metadata: { name: userName } // SEND NAME HERE
+                  metadata: { name: userName }
               });
               
+              dataConnection = conn;
+              
               conn.on('open', () => {
+                  console.log('Data connection opened');
                   setStatusMessage(t('handshakeSuccess'));
                   
-                  // START HEARTBEAT
+                  // ============================================================
+                  // FIX #1: Send heartbeat IMMEDIATELY on connection open
+                  // ============================================================
+                  conn.send('heartbeat');
+                  
+                  // Then start regular heartbeat interval
                   heartbeatIntervalRef.current = setInterval(() => {
                       if (conn.open) {
                           conn.send('heartbeat');
                       }
-                  }, 2000); // Send pulse every 2s
+                  }, HEARTBEAT_INTERVAL_MS);
+              });
+              
+              conn.on('data', (data: unknown) => {
+                  if (typeof data === 'object' && data !== null) {
+                      const msg = data as { type?: string };
+                      if (msg.type === 'ready-for-call') {
+                          // ============================================================
+                          // FIX #3: Signal broadcaster we're ready to receive the call
+                          // ============================================================
+                          console.log('Broadcaster ready, signaling ready-to-receive');
+                          conn.send({ type: 'ready-to-receive' });
+                      }
+                  }
+              });
+              
+              conn.on('close', () => {
+                  console.log('Data connection closed by broadcaster');
+                  setStatusMessage(t('stationOffline'));
+                  forceStopLiveFeed();
               });
               
               conn.on('error', (err) => {
-                  console.error("Connection Error:", err);
+                  console.error("Data Connection Error:", err);
                   setStatusMessage(t('hqNotFound'));
                   forceStopLiveFeed();
               });
           });
 
           peer.on('disconnected', () => {
-              console.log('Peer disconnected (background?), attempting reconnect...');
+              console.log('Peer disconnected, attempting reconnect...');
               peer.reconnect();
           });
 
           peer.on('error', (err: any) => {
-              console.error(err);
+              console.error('Peer error:', err);
               if (err.type === 'peer-unavailable') {
                    setStatusMessage(t('stationOfflineOrIdIncorrect'));
                    setTimeout(() => forceStopLiveFeed(), 2000);
-              } else {
-                   if (err.type !== 'disconnected' && err.type !== 'network' && err.type !== 'server-error') {
-                        setStatusMessage(t('connectionFailed'));
-                        forceStopLiveFeed();
-                   }
+              } else if (err.type !== 'disconnected' && err.type !== 'network' && err.type !== 'server-error') {
+                   setStatusMessage(t('connectionFailed'));
+                   forceStopLiveFeed();
               }
           });
 
-          // C. Answer the Call
+          // Handle incoming media call
           peer.on('call', (call) => {
-              console.log('Receiving Audio Stream...');
+              console.log('Receiving incoming call...');
               setStatusMessage(t('streamReceived'));
-              setFeedState('live'); // GO LIVE
+              setFeedState('live');
               
-              call.answer(); // Answer without sending stream
+              call.answer();
               
               call.on('stream', (remoteStream) => {
-                  if (liveContextRef.current) {
-                      // LATENCY FIX: Use an HTMLAudioElement to manage buffering/drift
-                      // We pipe this element into the Web Audio API for volume control
-                      
-                      const audioEl = new Audio();
-                      audioEl.srcObject = remoteStream;
-                      audioEl.muted = false; // We mute this *if* we weren't piping to WebAudio, but we want the element to 'play'
-                      audioEl.autoplay = true;
-                      
-                      // Critical: we need to ensure this audio element is actually playing 
-                      // but we route it to the context, so we don't hear it twice.
-                      // Note: Cross-origin streams into MediaElementSource can be tricky, 
-                      // but usually fine with srcObject from WebRTC.
-                      
-                      incomingAudioRef.current = audioEl;
+                  console.log('Remote stream received');
+                  
+                  // ============================================================
+                  // FIX #2: SIMPLIFIED AUDIO PIPELINE
+                  // Try direct HTMLAudioElement first (most reliable on iOS)
+                  // Then optionally pipe through WebAudio for volume boost
+                  // ============================================================
+                  
+                  const audioEl = document.createElement('audio');
+                  audioEl.srcObject = remoteStream;
+                  audioEl.autoplay = true;
+                  (audioEl as any).playsInline = true;
+                  // Important: Don't set muted - we want to hear it
+                  // @ts-ignore - Safari webkit prefix
+                  (audioEl as any).webkitPlaysInline = true;
+                  
+                  incomingAudioRef.current = audioEl;
 
-                      // Start playing
-                      audioEl.play().catch(e => console.error("Audio element play error", e));
-
-                      const source = liveContextRef.current.createMediaElementSource(audioEl);
-                      // const source = liveContextRef.current.createMediaStreamSource(remoteStream); // OLD METHOD causing drift
-                      
-                      liveSourceRef.current = source;
-                      
-                      const gainNode = liveContextRef.current.createGain();
-                      liveGainRef.current = gainNode;
-                      
-                      const compressor = liveContextRef.current.createDynamicsCompressor();
-                      liveCompressorRef.current = compressor;
-
-                      gainNode.gain.value = liveVolume; 
-
-                      compressor.threshold.value = -24;
-                      compressor.ratio.value = 12;
-                      
-                      source.connect(gainNode);
-                      gainNode.connect(compressor);
-                      compressor.connect(liveContextRef.current.destination);
-                      
-                      if (liveContextRef.current.state === 'suspended') {
-                          liveContextRef.current.resume();
-                      }
-
-                      // --- DRIFT CORRECTION LOOP ---
-                      // Check more frequently (every 500ms) to detect delay
-                      if (driftCheckIntervalRef.current) clearInterval(driftCheckIntervalRef.current);
-                      
-                      driftCheckIntervalRef.current = setInterval(() => {
-                          if (audioEl && !audioEl.paused && audioEl.buffered.length > 0) {
-                              const bufferedEnd = audioEl.buffered.end(audioEl.buffered.length - 1);
-                              const current = audioEl.currentTime;
-                              const drift = bufferedEnd - current;
-
-                              // Latency Fix: If we are more than 150ms behind, jump to near the end
-                              if (drift > 0.15) {
-                                  console.log(`Drift detected: ${drift.toFixed(3)}s. Syncing...`);
-                                  // Jump to 0.05s before the end to avoid stalling
-                                  audioEl.currentTime = bufferedEnd - 0.05;
-                              }
-                          }
-                      }, 500);
+                  // Try to play immediately
+                  const playPromise = audioEl.play();
+                  
+                  if (playPromise !== undefined) {
+                      playPromise
+                          .then(() => {
+                              console.log('Audio element playing successfully');
+                              // ============================================================
+                              // FIX #2: Now try to add WebAudio processing for volume boost
+                              // If this fails, audio still plays through the element directly
+                              // ============================================================
+                              tryConnectWebAudio(audioEl, remoteStream);
+                          })
+                          .catch(err => {
+                              console.error("Audio play error, waiting for interaction:", err);
+                              setStatusMessage('TAP SCREEN TO ENABLE AUDIO');
+                              
+                              // Set up one-time interaction handler to start audio
+                              const startAudioOnInteraction = () => {
+                                  audioEl.play()
+                                      .then(() => {
+                                          console.log('Audio started after interaction');
+                                          setStatusMessage(t('streamReceived'));
+                                          tryConnectWebAudio(audioEl, remoteStream);
+                                      })
+                                      .catch(e => console.error('Still cannot play:', e));
+                                  window.removeEventListener('touchstart', startAudioOnInteraction);
+                                  window.removeEventListener('click', startAudioOnInteraction);
+                              };
+                              
+                              window.addEventListener('touchstart', startAudioOnInteraction, { once: true });
+                              window.addEventListener('click', startAudioOnInteraction, { once: true });
+                          });
                   }
+              });
+              
+              call.on('close', () => {
+                  console.log('Media call closed');
+              });
+              
+              call.on('error', (err) => {
+                  console.error('Media call error:', err);
               });
           });
 
@@ -555,37 +650,152 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           forceStopLiveFeed();
       }
   };
+  
+  // ============================================================
+  // FIX #2: Separate function to try WebAudio connection
+  // If this fails, audio still plays directly through the element
+  // ============================================================
+  const tryConnectWebAudio = (audioEl: HTMLAudioElement, remoteStream: MediaStream) => {
+      const ctx = liveContextRef.current;
+      if (!ctx) {
+          console.log('No AudioContext, using direct playback');
+          return;
+      }
+      
+      // Resume context first
+      if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+      }
+      
+      try {
+          // ============================================================
+          // FIX #2: Use MediaStreamSource instead of MediaElementSource
+          // This is more reliable for WebRTC streams on iOS
+          // We keep the audio element playing directly as a fallback
+          // ============================================================
+          
+          // First, mute the audio element to prevent double audio
+          audioEl.muted = true;
+          
+          // Create source from the stream directly (more reliable than MediaElementSource)
+          const source = ctx.createMediaStreamSource(remoteStream);
+          
+          const gainNode = ctx.createGain();
+          liveGainRef.current = gainNode;
+          
+          const compressor = ctx.createDynamicsCompressor();
+          liveCompressorRef.current = compressor;
 
+          gainNode.gain.value = liveVolume; 
+
+          compressor.threshold.value = -24;
+          compressor.ratio.value = 12;
+          
+          source.connect(gainNode);
+          gainNode.connect(compressor);
+          compressor.connect(ctx.destination);
+          
+          console.log('WebAudio pipeline connected successfully');
+          
+          // ============================================================
+          // FIX #2: Fallback mechanism - if WebAudio stops working,
+          // unmute the audio element
+          // ============================================================
+          let webAudioWorking = true;
+          
+          const checkWebAudio = setInterval(() => {
+              if (!liveContextRef.current || liveContextRef.current.state === 'closed') {
+                  clearInterval(checkWebAudio);
+                  return;
+              }
+              
+              // If context gets suspended/interrupted and we can't resume, fall back
+              if ((ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') && webAudioWorking) {
+                  ctx.resume().catch(() => {
+                      console.log('WebAudio failed, falling back to direct playback');
+                      webAudioWorking = false;
+                      if (incomingAudioRef.current) {
+                          incomingAudioRef.current.muted = false;
+                      }
+                  });
+              }
+          }, 1000);
+          
+          // Store cleanup
+          const originalCleanup = cleanupListenersRef.current;
+          cleanupListenersRef.current = () => {
+              clearInterval(checkWebAudio);
+              if (originalCleanup) originalCleanup();
+          };
+          
+      } catch (e) {
+          console.error('Failed to connect WebAudio, using direct playback:', e);
+          // Unmute audio element to enable direct playback
+          audioEl.muted = false;
+      }
+      
+      // ============================================================
+      // Drift correction (keep this as it's useful)
+      // ============================================================
+      if (driftCheckIntervalRef.current) clearInterval(driftCheckIntervalRef.current);
+      
+      driftCheckIntervalRef.current = setInterval(() => {
+          if (audioEl && !audioEl.paused && audioEl.buffered.length > 0) {
+              try {
+                  const bufferedEnd = audioEl.buffered.end(audioEl.buffered.length - 1);
+                  const current = audioEl.currentTime;
+                  const drift = bufferedEnd - current;
+
+                  if (drift > 0.15) {
+                      console.log(`Drift detected: ${drift.toFixed(3)}s. Syncing...`);
+                      audioEl.currentTime = bufferedEnd - 0.05;
+                  }
+              } catch (e) {
+                  // Buffered range may be empty, ignore
+              }
+          }
+      }, 500);
+  };
 
   const forceStopLiveFeed = async () => {
       setFeedState('stopping');
       disableBackgroundMode();
       
-      // Clear Intervals
-      if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
-      if (pruningIntervalRef.current) clearInterval(pruningIntervalRef.current);
-      if (driftCheckIntervalRef.current) clearInterval(driftCheckIntervalRef.current);
+      // Clear all intervals
+      if (heartbeatIntervalRef.current) {
+          clearInterval(heartbeatIntervalRef.current);
+          heartbeatIntervalRef.current = null;
+      }
+      if (pruningIntervalRef.current) {
+          clearInterval(pruningIntervalRef.current);
+          pruningIntervalRef.current = null;
+      }
+      if (driftCheckIntervalRef.current) {
+          clearInterval(driftCheckIntervalRef.current);
+          driftCheckIntervalRef.current = null;
+      }
 
-      // Cleanup Event Listeners (iOS Fix)
+      // Cleanup event listeners
       if (cleanupListenersRef.current) {
           cleanupListenersRef.current();
           cleanupListenersRef.current = null;
       }
 
-      // 1. Close PeerJS
+      // Close PeerJS
       if (peerRef.current) {
-          peerRef.current.destroy();
+          try { peerRef.current.destroy(); } catch(e) {}
           peerRef.current = null;
       }
       activeMediaCallsRef.current.clear();
       activeDataConnsRef.current.clear();
       listenerLastSeenRef.current.clear();
 
-      // 2. Stop Hardware (Broadcaster)
+      // Stop microphone (Broadcaster)
       if (liveStreamRef.current) {
           liveStreamRef.current.getTracks().forEach(track => track.stop());
           liveStreamRef.current = null;
       }
+      
       // Stop Silent Generator
       if (silentGenContextRef.current) {
           try { await silentGenContextRef.current.close(); } catch(e) {}
@@ -593,7 +803,7 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       }
       silentStreamRef.current = null;
 
-      // 3. Stop Audio Context (Receiver)
+      // Stop Audio Context (Receiver)
       if (liveContextRef.current) {
           try {
             if (liveContextRef.current.state !== 'closed') {
@@ -605,12 +815,14 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       
       // Stop HTML Audio Element
       if (incomingAudioRef.current) {
-          incomingAudioRef.current.pause();
-          incomingAudioRef.current.srcObject = null;
+          try {
+              incomingAudioRef.current.pause();
+              incomingAudioRef.current.srcObject = null;
+          } catch(e) {}
           incomingAudioRef.current = null;
       }
 
-      // 4. Reset Refs
+      // Reset refs
       liveSourceRef.current = null;
       liveGainRef.current = null;
       liveCompressorRef.current = null;
@@ -620,24 +832,25 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
           setStatusMessage('');
           setListeners([]);
           setTargetIds([]);
-      }, 500);
+      }, 300);
   };
 
-  // Update volume in real-time (Receiver Only)
+  // Update volume in real-time
   useEffect(() => {
-      if (liveGainRef.current && liveContextRef.current) {
+      if (liveGainRef.current) {
           try {
-            liveGainRef.current.gain.setTargetAtTime(liveVolume, liveContextRef.current.currentTime, 0.1);
+            const ctx = liveContextRef.current;
+            if (ctx && ctx.state !== 'closed') {
+                liveGainRef.current.gain.setTargetAtTime(liveVolume, ctx.currentTime, 0.1);
+            }
           } catch (e) {}
       }
   }, [liveVolume]);
 
-  // --- LISTENER TOGGLE ---
   const toggleListenerTarget = (id: string) => {
       setTargetIds(prev => {
           if (prev.includes(id)) {
-              const newVal = prev.filter(tid => tid !== id);
-              return newVal;
+              return prev.filter(tid => tid !== id);
           } else {
               return [...prev, id];
           }
@@ -648,8 +861,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       setTargetIds([]);
   };
 
-
-  // Styles based on mode
   const containerClasses = isAssistantMode 
     ? "fixed inset-0 z-50 rounded-none h-screen w-screen p-8"
     : "rounded-3xl p-6 h-full border border-red-300/30";
@@ -657,13 +868,10 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   return (
     <div className={`bg-gradient-to-br from-red-950/95 to-red-900/95 backdrop-blur-xl shadow-2xl relative overflow-hidden group flex flex-col transition-all duration-500 ${containerClasses}`}>
       
-      {/* Hidden audio element for background keep-alive */}
       <audio ref={silentAudioRef} src={SILENT_MP3} loop playsInline hidden />
 
-      {/* Decorative Shine */}
       <div className={`absolute top-0 right-0 w-32 h-32 rounded-full blur-3xl -mr-10 -mt-10 pointer-events-none z-0 transition-colors duration-500 bg-blue-500/20`}></div>
       
-      {/* Header & Mode Switch */}
       <div className="relative z-10 flex items-center justify-between mb-6 border-b border-red-200/20 pb-4 shrink-0">
         <div className="flex items-center gap-3">
             <div className={`p-2 rounded-full border transition-colors bg-blue-600/20 border-blue-500/50`}>
@@ -679,7 +887,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
             </div>
         </div>
         
-        {/* Toggle Assistant Mode */}
         <button
             onClick={onToggleAssistantMode}
             className="p-2 hover:bg-white/10 rounded-full transition-colors text-white/70 hover:text-white ml-4"
@@ -689,12 +896,10 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
         </button>
       </div>
 
-      {/* Content Container - Scrollable Area */}
       <div className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden ${isAssistantMode ? 'scrollbar-hide' : 'custom-scrollbar'}`}>
         
         <div className="flex flex-col min-h-full animate-fade-in-up space-y-4 pb-12">
             
-            {/* Role Switcher (Visible only when IDLE and NOT in Assistant Mode) */}
             {feedState === 'idle' && !isAssistantMode && (
                 <div className="flex w-full bg-black/30 rounded-xl p-1 mb-4 border border-blue-500/20">
                     <button 
@@ -712,7 +917,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                 </div>
             )}
 
-            {/* Receiver Inputs */}
             {role === 'receiver' && feedState === 'idle' && (
                 <div className={`mb-6 flex flex-col gap-4 ${isAssistantMode ? 'mt-8 items-center' : ''}`}>
                     <div className="w-full max-w-sm">
@@ -747,7 +951,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
 
             <div className={`flex-1 bg-black/30 rounded-xl p-4 border border-blue-500/20 flex flex-col items-center justify-center relative overflow-hidden gap-6 ${isAssistantMode ? 'min-h-[400px]' : 'min-h-[250px]'}`}>
                 
-                {/* Active Info Overlay - Relative Flow, No Overlap */}
                 {feedState === 'live' && role === 'broadcaster' && (
                     <div className="w-full text-center animate-fade-in-up z-20">
                         <p className="text-[10px] text-blue-300 uppercase tracking-widest mb-1">{t('stationId')}</p>
@@ -757,7 +960,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                     </div>
                 )}
                 
-                {/* Receiver Info */}
                 {feedState === 'live' && role === 'receiver' && (
                     <div className="w-full text-center animate-fade-in-up z-20">
                          <p className="text-[10px] text-emerald-300 uppercase tracking-widest mb-1">{t('connectedTeam')}</p>
@@ -767,7 +969,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                     </div>
                 )}
 
-                {/* Big Control Button */}
                 <button
                     onClick={toggleLiveFeed}
                     disabled={feedState === 'starting' || feedState === 'stopping'}
@@ -818,13 +1019,11 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                     )}
                 </button>
                 
-                {/* Status Message */}
                 {statusMessage && (
                     <div className="text-sm font-mono text-white/70 bg-black/50 px-3 py-1 rounded-full text-center max-w-full truncate">{statusMessage}</div>
                 )}
             </div>
 
-            {/* Receiver Controls */}
             {role === 'receiver' && (
                 <div className={`bg-black/20 rounded-xl border border-white/5 ${isAssistantMode ? 'mt-8 p-6' : 'mt-4 p-3'}`}>
                     <div className="flex items-center justify-between mb-4">
@@ -847,13 +1046,11 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                 </div>
             )}
             
-            {/* Broadcaster: Connected Team List & Selective Broadcast */}
             {role === 'broadcaster' && feedState === 'live' && (
                 <div className="mt-4 bg-black/40 rounded-xl p-3 border border-white/10 overflow-hidden flex flex-col">
                     <div className="flex items-center justify-between mb-3 border-b border-white/5 pb-2">
                         <p className="text-xs text-blue-200/50 uppercase font-bold">{t('connectedTeam')} ({listeners.length})</p>
                         
-                        {/* Broadcast All / Selective Toggle Indicator */}
                         <button 
                             onClick={resetToBroadcastAll}
                             disabled={targetIds.length === 0}
@@ -917,7 +1114,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                 </div>
             )}
         </div>
-
       </div>
 
       <style>{`
@@ -933,7 +1129,6 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   );
 };
 
-// Helper component for volume icon
 const Sliders: React.FC<{className?: string}> = ({className}) => (
     <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
 );
