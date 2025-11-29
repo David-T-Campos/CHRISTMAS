@@ -10,6 +10,7 @@ export interface EventItem {
   id: string;
   title: string;
   time?: string;
+  order?: number;
 }
 
 export interface ScriptSuggestion {
