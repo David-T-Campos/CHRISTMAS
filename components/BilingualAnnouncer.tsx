@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, Loader2, Signal, Radio, Zap, Power, Cast, Headphones, Maximize2, Minimize2, Users, User, Lock } from 'lucide-react';
+import { Mic, MicOff, Loader2, Signal, Radio, Zap, Power, Cast, Headphones, Maximize2, Minimize2, Users, User, Lock } from 'lucide-react';
 import { Peer, MediaConnection, DataConnection } from 'peerjs';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -60,6 +60,7 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   const [statusMessage, setStatusMessage] = useState('');
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [isMuted, setIsMuted] = useState(false);
   
   // Audio Refs
   const liveContextRef = useRef<AudioContext | null>(null);
@@ -262,6 +263,16 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       }
   }, []);
 
+  const toggleMic = useCallback(() => {
+    if (liveStreamRef.current) {
+        const track = liveStreamRef.current.getAudioTracks()[0];
+        if (track) {
+            track.enabled = !track.enabled;
+            setIsMuted(!track.enabled);
+        }
+    }
+  }, []);
+
   // ============================================
   // MAIN CONTROL
   // ============================================
@@ -319,6 +330,7 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
               }
           });
           liveStreamRef.current = stream;
+          setIsMuted(false); // Reset mute state
           initSilentStream();
 
           // Generate Station ID & Init Peer
@@ -900,7 +912,9 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                     className={`relative rounded-full border-[6px] flex flex-col items-center justify-center transition-all duration-300 z-10 shrink-0
                         ${isAssistantMode ? 'w-64 h-64' : 'w-40 h-40'}
                         ${feedState === 'live'
-                            ? 'bg-red-600 border-red-400 shadow-[0_0_60px_rgba(220,38,38,0.6)] scale-110 animate-pulse-slow' 
+                            ? isMuted
+                                ? 'bg-yellow-600 border-yellow-400 shadow-[0_0_60px_rgba(234,179,8,0.6)] scale-110 animate-pulse-slow'
+                                : 'bg-red-600 border-red-400 shadow-[0_0_60px_rgba(220,38,38,0.6)] scale-110 animate-pulse-slow' 
                             : feedState === 'idle'
                                 ? role === 'broadcaster' 
                                     ? 'bg-gradient-to-br from-blue-900 to-slate-900 border-blue-500/30 hover:border-blue-400 hover:shadow-[0_0_30px_rgba(59,130,246,0.3)]'
@@ -931,8 +945,14 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
 
                     {feedState === 'live' && (
                         <div className="flex flex-col items-center pt-8">
-                            <Mic className={`${isAssistantMode ? 'w-20 h-20' : 'w-12 h-12'} text-white mb-2 drop-shadow-md`} />
-                            <span className="text-white font-black tracking-widest text-lg drop-shadow-md">{t('onAir')}</span>
+                            {isMuted ? (
+                                <MicOff className={`${isAssistantMode ? 'w-20 h-20' : 'w-12 h-12'} text-white/70 mb-2 drop-shadow-md`} />
+                            ) : (
+                                <Mic className={`${isAssistantMode ? 'w-20 h-20' : 'w-12 h-12'} text-white mb-2 drop-shadow-md`} />
+                            )}
+                            <span className="text-white font-black tracking-widest text-lg drop-shadow-md">
+                                {isMuted ? t('muted') : t('onAir')}
+                            </span>
                         </div>
                     )}
 
@@ -943,6 +963,21 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                         </div>
                     )}
                 </button>
+
+                {/* Mute Control Button */}
+                {feedState === 'live' && role === 'broadcaster' && (
+                    <button
+                        onClick={toggleMic}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-full font-bold text-xs uppercase tracking-widest transition-all border ${
+                            isMuted 
+                            ? 'bg-red-900/50 text-red-300 border-red-500/50 hover:bg-red-900/70' 
+                            : 'bg-white/5 text-white/50 border-white/10 hover:bg-white/10 hover:text-white'
+                        }`}
+                    >
+                        {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                        {isMuted ? t('unmuteMic') : t('muteMic')}
+                    </button>
+                )}
                 
                 {/* Status Message */}
                 {statusMessage && (
