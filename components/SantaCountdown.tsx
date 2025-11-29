@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Clock, Gift, Settings, Bell, X } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { db } from '../services/firebase';
+import { doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
 
 const SantaCountdown: React.FC = () => {
   const { t } = useLanguage();
@@ -19,6 +21,38 @@ const SantaCountdown: React.FC = () => {
   const nextNoteTimeRef = useRef<number>(0);
   const schedulerTimerRef = useRef<number | null>(null);
   const isPlayingRef = useRef<boolean>(false);
+
+  // Firestore Subscription
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, 'state', 'countdown'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.targetTime) {
+          const newTargetTime = data.targetTime.toDate();
+          setTargetTime(newTargetTime);
+          setIsSettingTime(false);
+          
+          // If the new target time is in the future (> 5 seconds buffer), reset arrival state
+          if (newTargetTime.getTime() > Date.now() + 5000) {
+              setIsArriving(false);
+              stopAlarm();
+          }
+        } else {
+          // Timer cleared
+          setTargetTime(null);
+          setIsSettingTime(true);
+          setIsArriving(false);
+          stopAlarm();
+        }
+      } else {
+        // No doc found
+        setTargetTime(null);
+        setIsSettingTime(true);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     if (!targetTime) {
@@ -91,11 +125,17 @@ const SantaCountdown: React.FC = () => {
       }
   };
 
-  const resetCountdown = () => {
+  const resetCountdown = async () => {
       stopAlarm();
       setIsArriving(false);
-      setIsSettingTime(true);
-      setTargetTime(null);
+      
+      try {
+        await setDoc(doc(db, 'state', 'countdown'), {
+            targetTime: null
+        });
+      } catch (e) {
+          console.error("Error resetting timer:", e);
+      }
   };
 
   // --- MUSIC ENGINE ---
@@ -293,8 +333,8 @@ const SantaCountdown: React.FC = () => {
   };
 
 
-  const handleSetTimer = () => {
-    // START THE ENGINE NOW!
+  const handleSetTimer = async () => {
+    // START THE ENGINE NOW! (For the admin setting it)
     initAudioEngine();
 
     const now = new Date();
@@ -307,15 +347,17 @@ const SantaCountdown: React.FC = () => {
     targetDate.setHours(hours, selectedMinute, 0, 0);
 
     // If time is in the past, assume it's for tomorrow? 
-    // Wait, user might want to set a time that's technically 2 mins ago to test.
-    // Let's just set it. If it's passed, the interval will catch it immediately.
-    // But to be helpful for the actual party:
-    if (targetDate.getTime() <= now.getTime() - 60000) { // If > 1 min ago, assume tomorrow
+    if (targetDate.getTime() <= now.getTime() - 60000) { 
         targetDate.setDate(targetDate.getDate() + 1);
     }
 
-    setTargetTime(targetDate);
-    setIsSettingTime(false);
+    try {
+        await setDoc(doc(db, 'state', 'countdown'), {
+            targetTime: Timestamp.fromDate(targetDate)
+        });
+    } catch (e) {
+        console.error("Error synchronizing countdown:", e);
+    }
   };
 
   const showHours = timeLeft && timeLeft.hours > 0;
@@ -488,9 +530,11 @@ const SantaCountdown: React.FC = () => {
                  )}
                  {!isArriving && (
                     <div className="mt-8 text-center">
-                        <span className="px-4 py-2 rounded-full bg-blue-500/10 text-blue-200 text-sm border border-blue-500/20 font-bold tracking-widest">
-                            {t('tMinusTo')} {selectedHour}:{String(selectedMinute).padStart(2,'0')} {selectedPeriod}
-                        </span>
+                         {targetTime && (
+                            <span className="px-4 py-2 rounded-full bg-blue-500/10 text-blue-200 text-sm border border-blue-500/20 font-bold tracking-widest">
+                                {t('tMinusTo')} {targetTime.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                            </span>
+                         )}
                     </div>
                  )}
              </div>
