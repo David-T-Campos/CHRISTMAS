@@ -65,10 +65,14 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   // Live Feed Audio Graph Refs
   const liveContextRef = useRef<AudioContext | null>(null);
   const liveStreamRef = useRef<MediaStream | null>(null);
-  const liveSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const liveSourceRef = useRef<MediaElementAudioSourceNode | null>(null); // Changed to Element Source for seeking
   const liveGainRef = useRef<GainNode | null>(null);
   const liveCompressorRef = useRef<DynamicsCompressorNode | null>(null);
   
+  // Receiver Drift Correction Ref
+  const incomingAudioRef = useRef<HTMLAudioElement | null>(null);
+  const driftCheckIntervalRef = useRef<any>(null);
+
   // Silent Stream Refs (for keeping connection alive during mute)
   const silentGenContextRef = useRef<AudioContext | null>(null);
   const silentStreamRef = useRef<MediaStream | null>(null);
@@ -482,7 +486,27 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
               
               call.on('stream', (remoteStream) => {
                   if (liveContextRef.current) {
-                      const source = liveContextRef.current.createMediaStreamSource(remoteStream);
+                      // LATENCY FIX: Use an HTMLAudioElement to manage buffering/drift
+                      // We pipe this element into the Web Audio API for volume control
+                      
+                      const audioEl = new Audio();
+                      audioEl.srcObject = remoteStream;
+                      audioEl.muted = false; // We mute this *if* we weren't piping to WebAudio, but we want the element to 'play'
+                      audioEl.autoplay = true;
+                      
+                      // Critical: we need to ensure this audio element is actually playing 
+                      // but we route it to the context, so we don't hear it twice.
+                      // Note: Cross-origin streams into MediaElementSource can be tricky, 
+                      // but usually fine with srcObject from WebRTC.
+                      
+                      incomingAudioRef.current = audioEl;
+
+                      // Start playing
+                      audioEl.play().catch(e => console.error("Audio element play error", e));
+
+                      const source = liveContextRef.current.createMediaElementSource(audioEl);
+                      // const source = liveContextRef.current.createMediaStreamSource(remoteStream); // OLD METHOD causing drift
+                      
                       liveSourceRef.current = source;
                       
                       const gainNode = liveContextRef.current.createGain();
@@ -503,6 +527,25 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
                       if (liveContextRef.current.state === 'suspended') {
                           liveContextRef.current.resume();
                       }
+
+                      // --- DRIFT CORRECTION LOOP ---
+                      // Check more frequently (every 500ms) to detect delay
+                      if (driftCheckIntervalRef.current) clearInterval(driftCheckIntervalRef.current);
+                      
+                      driftCheckIntervalRef.current = setInterval(() => {
+                          if (audioEl && !audioEl.paused && audioEl.buffered.length > 0) {
+                              const bufferedEnd = audioEl.buffered.end(audioEl.buffered.length - 1);
+                              const current = audioEl.currentTime;
+                              const drift = bufferedEnd - current;
+
+                              // Latency Fix: If we are more than 150ms behind, jump to near the end
+                              if (drift > 0.15) {
+                                  console.log(`Drift detected: ${drift.toFixed(3)}s. Syncing...`);
+                                  // Jump to 0.05s before the end to avoid stalling
+                                  audioEl.currentTime = bufferedEnd - 0.05;
+                              }
+                          }
+                      }, 500);
                   }
               });
           });
@@ -521,6 +564,7 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
       // Clear Intervals
       if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
       if (pruningIntervalRef.current) clearInterval(pruningIntervalRef.current);
+      if (driftCheckIntervalRef.current) clearInterval(driftCheckIntervalRef.current);
 
       // Cleanup Event Listeners (iOS Fix)
       if (cleanupListenersRef.current) {
@@ -557,6 +601,13 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
             }
           } catch(e) {}
           liveContextRef.current = null;
+      }
+      
+      // Stop HTML Audio Element
+      if (incomingAudioRef.current) {
+          incomingAudioRef.current.pause();
+          incomingAudioRef.current.srcObject = null;
+          incomingAudioRef.current = null;
       }
 
       // 4. Reset Refs

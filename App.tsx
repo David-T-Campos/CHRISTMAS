@@ -27,7 +27,7 @@ const App: React.FC = () => {
 
       <Snowfall />
 
-      <div className={`relative z-10 container mx-auto px-4 py-8 lg:py-12 ${isAssistantMode ? 'h-screen overflow-hidden' : ''}`}>
+      <div className={`relative container mx-auto px-4 py-8 lg:py-12 ${isAssistantMode ? 'h-screen overflow-hidden' : ''}`}>
         {/* Header - Hidden in Assistant Mode */}
         {!isAssistantMode && (
           <header className="mb-12 text-center relative">
