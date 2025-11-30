@@ -8,7 +8,7 @@ type RoleType = 'LEVEL_5' | 'LEVEL_4' | 'LEVEL_3' | 'LEVEL_2' | 'LEVEL_1';
 interface ScanResult {
     name: string;
     role: RoleType;
-    notes: string;
+    notesKey: string; // Changed to key for translation
 }
 
 const HierarchyTerminal: React.FC = () => {
@@ -104,31 +104,31 @@ const HierarchyTerminal: React.FC = () => {
           matchedResult = {
               name: 'David',
               role: 'LEVEL_5',
-              notes: 'Supreme Authority. The Orchestrator.'
+              notesKey: 'notesDavid'
           };
       } else if (input.includes('DIANA')) {
           matchedResult = {
               name: 'Diana',
               role: 'LEVEL_4',
-              notes: 'Executive Assistant to David & Actress.'
+              notesKey: 'notesDiana'
           };
       } else if (input.includes('CAROLINA')) {
           matchedResult = {
               name: 'Carolina',
               role: 'LEVEL_3',
-              notes: 'Actor & Assistant (Shared).'
+              notesKey: 'notesCarolina'
           };
       } else if (input.includes('VERA') || input.includes('DANIEL')) {
           matchedResult = {
               name: input.includes('VERA') ? 'Vera' : 'Daniel',
               role: 'LEVEL_2',
-              notes: 'Logistics, Setup & Catering.'
+              notesKey: 'notesVeraDaniel'
           };
       } else {
           matchedResult = {
               name: query,
               role: 'LEVEL_1',
-              notes: 'Standard Visitor Clearance.'
+              notesKey: 'notesVisitor'
           };
       }
 
@@ -241,7 +241,7 @@ const HierarchyTerminal: React.FC = () => {
 
                         <div className="bg-black/40 rounded-lg p-4 w-full backdrop-blur-sm border border-white/5">
                             <p className="text-xs uppercase opacity-50 font-bold mb-1 tracking-widest">{t('notes')}</p>
-                            <p className="text-sm font-mono opacity-90">{result.notes}</p>
+                            <p className="text-sm font-mono opacity-90">{t(result.notesKey)}</p>
                         </div>
 
                         <div className="mt-6 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] opacity-70">

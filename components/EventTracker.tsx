@@ -191,7 +191,7 @@ const EventTracker: React.FC = () => {
               });
           });
           await batch.commit();
-          alert(t('saveAndApprove'));
+          // alert(t('saveAndApprove'));
       } else {
           // PROVISION MODE: Submit to Provisions Collection
           await addDoc(collection(db, 'provisions'), {

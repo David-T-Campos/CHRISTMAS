@@ -137,6 +137,13 @@ const translations: Record<string, Record<Language, string>> = {
   unknownSubject: { en: "UNKNOWN SUBJECT", pt: "SUJEITO DESCONHECIDO" },
   notes: { en: "SECURITY NOTES", pt: "NOTAS DE SEGURANÇA" },
   
+  // Hierarchy Notes
+  notesDavid: { en: 'Supreme Authority. The Orchestrator.', pt: 'Autoridade Suprema. O Orquestrador.' },
+  notesDiana: { en: 'Executive Assistant to David & Actress.', pt: 'Assistente Executiva do David & Atriz.' },
+  notesCarolina: { en: 'Actor & Assistant (Shared).', pt: 'Atriz & Assistente (Partilhado).' },
+  notesVeraDaniel: { en: 'Logistics, Setup & Catering.', pt: 'Logística, Montagem & Catering.' },
+  notesVisitor: { en: 'Standard Visitor Clearance.', pt: 'Autorização Padrão de Visitante.' },
+
   // New Levels
   LEVEL_5: { en: "LEVEL 5: SUPREME PRIORITY", pt: "NÍVEL 5: PRIORIDADE SUPREMA" },
   LEVEL_4: { en: "LEVEL 4: EXECUTIVE ASSISTANT", pt: "NÍVEL 4: ASSISTENTE EXECUTIVO" },

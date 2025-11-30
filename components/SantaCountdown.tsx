@@ -360,7 +360,7 @@ const SantaCountdown: React.FC = () => {
              await setDoc(doc(db, 'state', 'countdown'), {
                 targetTime: Timestamp.fromDate(targetDate)
             });
-            alert(t('saveAndApprove'));
+            // alert(t('saveAndApprove'));
         } else {
             // PROVISION MODE: Submit Request
             await addDoc(collection(db, 'provisions'), {
