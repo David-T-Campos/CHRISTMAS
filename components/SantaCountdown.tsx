@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Clock, Gift, Settings, Bell, X, Loader2 } from 'lucide-react';
+import { Clock, Gift, Settings, Bell, X, Loader2, Lock, KeyRound } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
@@ -8,9 +8,17 @@ const SantaCountdown: React.FC = () => {
   const { t } = useLanguage();
   const [targetTime, setTargetTime] = useState<Date | null>(null);
   const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; seconds: number } | null>(null);
-  const [isSettingTime, setIsSettingTime] = useState(true);
   const [isArriving, setIsArriving] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // Local View State
+  const [localEditMode, setLocalEditMode] = useState(false);
+
+  // Auth State
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authError, setAuthError] = useState(false);
+  const [pendingTargetDate, setPendingTargetDate] = useState<Date | null>(null);
 
   // Time Selection State
   const [selectedHour, setSelectedHour] = useState(10);
@@ -31,7 +39,6 @@ const SantaCountdown: React.FC = () => {
         if (data.targetTime) {
           const newTargetTime = data.targetTime.toDate();
           setTargetTime(newTargetTime);
-          setIsSettingTime(false);
           
           // If the new target time is in the future (> 5 seconds buffer), reset arrival state
           if (newTargetTime.getTime() > Date.now() + 5000) {
@@ -41,14 +48,12 @@ const SantaCountdown: React.FC = () => {
         } else {
           // Timer cleared
           setTargetTime(null);
-          setIsSettingTime(true);
           setIsArriving(false);
           stopAlarm();
         }
       } else {
         // No doc found
         setTargetTime(null);
-        setIsSettingTime(true);
       }
       setLoading(false);
     });
@@ -91,7 +96,6 @@ const SantaCountdown: React.FC = () => {
 
   const initAudioEngine = () => {
     // We initialize the context ON USER CLICK to bypass autoplay policies.
-    // We keep it running with a silent oscillator so the browser doesn't sleep it.
     if (!alarmContextRef.current) {
         const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
         const ctx = new AudioContextClass();
@@ -141,21 +145,20 @@ const SantaCountdown: React.FC = () => {
   };
 
   // --- MUSIC ENGINE ---
-  
+  // (Music engine logic unchanged)
   const playNote = (ctx: AudioContext, dest: AudioNode, freq: number, time: number, dur: number) => {
-      // Bell/Chime Sound (Sine + Triangle)
       const osc1 = ctx.createOscillator();
       osc1.type = 'sine';
       osc1.frequency.value = freq;
       
       const osc2 = ctx.createOscillator();
       osc2.type = 'triangle';
-      osc2.frequency.value = freq; // Octave higher? No, keep unison for thickness
+      osc2.frequency.value = freq;
       
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0, time);
-      gain.gain.linearRampToValueAtTime(0.4, time + 0.05); // Attack
-      gain.gain.exponentialRampToValueAtTime(0.01, time + dur); // Decay
+      gain.gain.linearRampToValueAtTime(0.4, time + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.01, time + dur);
 
       osc1.connect(gain);
       osc2.connect(gain);
@@ -168,8 +171,7 @@ const SantaCountdown: React.FC = () => {
   };
 
   const playSleighBell = (ctx: AudioContext, dest: AudioNode, time: number) => {
-      // High frequency noise burst
-      const bufferSize = ctx.sampleRate * 0.1; // 100ms
+      const bufferSize = ctx.sampleRate * 0.1;
       const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
       const data = buffer.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
@@ -195,31 +197,28 @@ const SantaCountdown: React.FC = () => {
   };
 
   const playBlaringSiren = (ctx: AudioContext, dest: AudioNode, start: number, dur: number) => {
-      // Create a harsh, dissonant siren for the alarm
       const osc1 = ctx.createOscillator();
       osc1.type = 'sawtooth';
       
       const osc2 = ctx.createOscillator();
-      osc2.type = 'square'; // Adding square wave for extra harshness
+      osc2.type = 'square'; 
 
-      // Modulator (LFO) for the "Whoop Whoop" effect
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = 4; // Fast emergency pulses (4Hz)
+      lfo.frequency.value = 4; 
 
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 500; // Wide pitch sweep
+      lfoGain.gain.value = 500; 
 
       lfo.connect(lfoGain);
       lfoGain.connect(osc1.frequency);
       lfoGain.connect(osc2.frequency);
 
-      // Base Frequencies (Dissonant interval)
       osc1.frequency.value = 800;
-      osc2.frequency.value = 815; // Detuned
+      osc2.frequency.value = 815; 
 
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.6, start); // Start LOUD
+      gain.gain.setValueAtTime(0.6, start); 
       gain.gain.setValueAtTime(0.6, start + dur - 0.2);
       gain.gain.linearRampToValueAtTime(0, start + dur);
 
@@ -237,38 +236,28 @@ const SantaCountdown: React.FC = () => {
   };
 
   const scheduleJingleBells = (startTime: number, dest: AudioNode, ctx: AudioContext) => {
-      // Notes for Jingle Bells (Key of E? No, let's do C for simplicity/brightness, shifted up)
-      // E5 = 659.25, G5 = 783.99, C5 = 523.25, D5 = 587.33, F5 = 698.46
-      // E E E ... E E E ... E G C D E
       const E5 = 659.25;
       const G5 = 783.99;
       const C5 = 523.25;
       const D5 = 587.33;
       const F5 = 698.46;
       
-      const tempo = 0.3; // Seconds per beat
+      const tempo = 0.3; 
 
       const sequence = [
-          // Jingle bells
           { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 2 },
-          // Jingle bells
           { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 2 },
-          // Jingle all the way
           { f: E5, d: 1 }, { f: G5, d: 1 }, { f: C5, d: 1.5 }, { f: D5, d: 0.5 }, { f: E5, d: 4 },
-          // Oh what fun (F F F F)
           { f: F5, d: 1 }, { f: F5, d: 1 }, { f: F5, d: 1 }, { f: F5, d: 1 },
-          // It is to ride (F E E E)
           { f: F5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 1 }, { f: E5, d: 0.5 }, { f: E5, d: 0.5 },
-          // In a one horse open sleigh
           { f: E5, d: 1 }, { f: D5, d: 1 }, { f: D5, d: 1 }, { f: E5, d: 1 }, { f: D5, d: 2 }, { f: G5, d: 2 }
       ];
 
       let cursor = startTime;
       
       sequence.forEach(note => {
-          playNote(ctx, dest, note.f, cursor, note.d * tempo * 0.8); // 0.8 to leave gap
+          playNote(ctx, dest, note.f, cursor, note.d * tempo * 0.8); 
           
-          // Add sleigh bells on every beat
           if (note.d >= 1) {
               playSleighBell(ctx, dest, cursor);
               if (note.d >= 2) playSleighBell(ctx, dest, cursor + tempo);
@@ -287,18 +276,15 @@ const SantaCountdown: React.FC = () => {
   const playChristmasAlarm = () => {
     if (isPlayingRef.current) return;
     
-    // Ensure context exists (it should from initAudioEngine)
     if (!alarmContextRef.current) {
         initAudioEngine();
     }
     const ctx = alarmContextRef.current!;
     isPlayingRef.current = true;
     
-    // Master Volume Chain
     const masterGain = ctx.createGain();
-    masterGain.gain.value = 1.0; // Max volume pre-compressor
+    masterGain.gain.value = 1.0; 
     
-    // Compressor for Loudness without clipping
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -20;
     compressor.knee.value = 30;
@@ -311,18 +297,13 @@ const SantaCountdown: React.FC = () => {
     
     const now = ctx.currentTime;
     
-    // 1. PLAY BLARING ALARM (First 5 seconds)
     playBlaringSiren(ctx, masterGain, now, 5.0);
 
-    // 2. SCHEDULE MUSIC (Starting at 5s)
     nextNoteTimeRef.current = now + 5.0;
 
     const scheduler = () => {
         if (!isPlayingRef.current) return;
 
-        // Schedule notes for the next 1.5 seconds
-        // Note: The loop condition ensures we only start scheduling music once current time 
-        // approaches the delay threshold (5s).
         while (nextNoteTimeRef.current < ctx.currentTime + 1.5) {
             const duration = scheduleJingleBells(nextNoteTimeRef.current, masterGain, ctx);
             nextNoteTimeRef.current += duration;
@@ -334,11 +315,10 @@ const SantaCountdown: React.FC = () => {
     scheduler();
   };
 
+  // --- SETUP & AUTH ---
 
-  const handleSetTimer = async () => {
-    // START THE ENGINE NOW! (For the admin setting it)
-    initAudioEngine();
-
+  const handleStartClick = () => {
+    // Calculate target date
     const now = new Date();
     let targetDate = new Date();
     
@@ -348,20 +328,50 @@ const SantaCountdown: React.FC = () => {
 
     targetDate.setHours(hours, selectedMinute, 0, 0);
 
-    // If time is in the past, assume it's for tomorrow? 
+    // If time is in the past (more than 1 min), assume it's for tomorrow
     if (targetDate.getTime() <= now.getTime() - 60000) { 
         targetDate.setDate(targetDate.getDate() + 1);
     }
 
-    try {
-        await setDoc(doc(db, 'state', 'countdown'), {
-            targetTime: Timestamp.fromDate(targetDate)
-        });
-    } catch (e) {
-        console.error("Error synchronizing countdown:", e);
+    setPendingTargetDate(targetDate);
+    setShowAuthModal(true);
+    setPasswordInput('');
+    setAuthError(false);
+  };
+
+  const verifyPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput === 'poopfart') {
+      // Success
+      if (pendingTargetDate) {
+          try {
+              // Start audio engine on user interaction
+              initAudioEngine();
+              
+              await setDoc(doc(db, 'state', 'countdown'), {
+                  targetTime: Timestamp.fromDate(pendingTargetDate)
+              });
+              setLocalEditMode(false);
+          } catch (e) {
+              console.error("Error synchronizing countdown:", e);
+          }
+      }
+      setShowAuthModal(false);
+    } else {
+      setAuthError(true);
     }
   };
 
+  const handleSettingsClick = () => {
+    setLocalEditMode(true);
+  };
+
+  const handleCancelEdit = () => {
+    setLocalEditMode(false);
+  };
+
+  // Logic: Show setup if no time set in DB OR if user explicitly entered edit mode
+  const showSetup = !targetTime || localEditMode;
   const showHours = timeLeft && timeLeft.hours > 0;
 
   // Render helpers
@@ -422,14 +432,29 @@ const SantaCountdown: React.FC = () => {
             {isArriving ? t('goGoGo') : t('grandEntrance')}
           </p>
         </div>
-        {!isSettingTime && !isArriving && (
+        
+        {/* Settings / Gear Icon - Only visible when countdown is running and not arriving */}
+        {!isArriving && !showSetup && (
             <button 
-                onClick={resetCountdown}
+                onClick={handleSettingsClick}
                 className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-blue-200 transition-colors"
             >
                 <Settings className="w-4 h-4" />
             </button>
         )}
+
+        {/* Cancel Edit Button - Only visible if editing an existing countdown */}
+        {localEditMode && targetTime && (
+            <button 
+                onClick={handleCancelEdit}
+                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-red-200 transition-colors"
+                title="Cancel Edit"
+            >
+                <X className="w-4 h-4" />
+            </button>
+        )}
+
+        {/* Stop Alarm Button - Only visible when arriving */}
         {isArriving && (
              <button 
                 onClick={resetCountdown}
@@ -443,7 +468,7 @@ const SantaCountdown: React.FC = () => {
 
       <div className="flex flex-col items-center justify-center relative z-10 flex-1 w-full">
         
-        {isSettingTime ? (
+        {showSetup ? (
             <div className="w-full flex flex-col items-center animate-fade-in-up">
                 <label className="block text-blue-200 text-xs font-bold mb-4 text-center uppercase tracking-widest">{t('setExactTime')}</label>
                 
@@ -492,7 +517,7 @@ const SantaCountdown: React.FC = () => {
                 </div>
 
                 <button 
-                    onClick={handleSetTimer}
+                    onClick={handleStartClick}
                     className="w-full py-3 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-bold uppercase tracking-widest rounded-xl shadow-lg shadow-blue-900/50 transition-all active:scale-95"
                 >
                     {t('startCountdown')}
@@ -551,6 +576,54 @@ const SantaCountdown: React.FC = () => {
              </div>
         )}
       </div>
+
+      {/* Auth Modal */}
+      {showAuthModal && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6 animate-fade-in">
+          <div className="w-full max-w-xs bg-gradient-to-br from-slate-900 to-black border border-blue-500/20 rounded-2xl p-6 shadow-2xl relative">
+            <button 
+              onClick={() => setShowAuthModal(false)}
+              className="absolute top-2 right-2 p-2 text-white/30 hover:text-white transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            
+            <div className="text-center mb-6">
+              <div className="w-12 h-12 bg-blue-900/30 border border-blue-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
+                <Lock className="w-6 h-6 text-blue-400" />
+              </div>
+              <h3 className="text-lg font-bold text-white font-cinzel">Restricted Access</h3>
+              <p className="text-xs text-slate-400 uppercase tracking-wider mt-1">Orchestrator Clearance Required</p>
+            </div>
+
+            <form onSubmit={verifyPassword} className="space-y-4">
+              <div className="relative">
+                <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <input 
+                  type="password"
+                  autoFocus
+                  value={passwordInput}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    setAuthError(false);
+                  }}
+                  className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
+                    ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-blue-500/30 focus:border-blue-500'}
+                  `}
+                  placeholder="Enter Passcode"
+                />
+              </div>
+              
+              <button 
+                type="submit"
+                className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-blue-900/20 transition-all active:scale-95"
+              >
+                Unlock & Set
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       <style>{`
         @keyframes float-up {
