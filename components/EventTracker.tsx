@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EnergyLevel, EventItem } from '../types';
-import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, Unlock, X, KeyRound, Globe } from 'lucide-react';
+import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, X, KeyRound, Globe, FileText, Check, AlertCircle } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
-import { collection, doc, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, writeBatch, setDoc, getDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, orderBy, writeBatch, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, getDocs, where } from 'firebase/firestore';
 import { translateToPortuguese } from '../services/translationService';
 
 const initialEventsData: EventItem[] = [
@@ -13,6 +13,13 @@ const initialEventsData: EventItem[] = [
   { id: '4', title: 'Gift Exchange', titlePt: 'Troca de Presentes', time: '10:30 PM', order: 3 },
   { id: '5', title: 'Midnight Cocoa', titlePt: 'Cacau da Meia-Noite', time: '12:00 AM', order: 4 },
 ];
+
+interface Provision {
+  id: string;
+  type: 'event_tracker';
+  events: EventItem[];
+  timestamp: any;
+}
 
 const EventTracker: React.FC = () => {
   const { t, language } = useLanguage();
@@ -31,10 +38,15 @@ const EventTracker: React.FC = () => {
   // Edit Mode State (Draft)
   const [draftEvents, setDraftEvents] = useState<EventItem[]>([]);
 
-  // Auth State
+  // Provisions / Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProvisionsModal, setShowProvisionsModal] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState(false);
+  
+  // Provisions Data
+  const [pendingProvisions, setPendingProvisions] = useState<Provision[]>([]);
+  const [expandedProvisionId, setExpandedProvisionId] = useState<string | null>(null);
 
   // --- Firestore Subscriptions ---
   useEffect(() => {
@@ -139,109 +151,122 @@ const EventTracker: React.FC = () => {
     setDraftEvents(prev => prev.filter(evt => evt.id !== id));
   };
 
-  // --- Save Logic with Translation ---
+  // --- Submit Provision Logic ---
 
-  const saveChanges = async () => {
+  const submitProvision = async () => {
     setIsSaving(true);
     try {
-      // 1. Process Translations for New/Changed Titles
+      // 1. Process Translations
       const processedEvents = await Promise.all(draftEvents.map(async (draftEvt) => {
         const originalEvt = events.find(e => e.id === draftEvt.id);
-        
-        // If it's a new event OR the title changed, translate it
         const needsTranslation = !originalEvt || originalEvt.title !== draftEvt.title;
         
         if (needsTranslation && draftEvt.title) {
-           console.log(`Translating: ${draftEvt.title}`);
            const translated = await translateToPortuguese(draftEvt.title);
            return { ...draftEvt, titlePt: translated };
         }
-        
-        // Preserve existing translation if title hasn't changed
         return draftEvt;
       }));
 
-      // 2. Batch Update Firestore
-      const batch = writeBatch(db);
-
-      // A. Handle Deletions (IDs in original 'events' but not in 'processedEvents')
-      const activeIds = new Set(processedEvents.map(e => e.id));
-      events.forEach(original => {
-        if (!activeIds.has(original.id)) {
-          const ref = doc(db, 'events', original.id);
-          batch.delete(ref);
-        }
+      // 2. Submit to Provisions Collection instead of Live Events
+      await addDoc(collection(db, 'provisions'), {
+          type: 'event_tracker',
+          events: processedEvents,
+          timestamp: serverTimestamp()
       });
 
-      // B. Handle Updates and Inserts
-      processedEvents.forEach((evt, index) => {
-        // Ensure order is correct based on list position
-        const dataToSave = {
-          title: evt.title,
-          titlePt: evt.titlePt || evt.title, // Fallback if translation fails/missing
-          time: evt.time,
-          order: index
-        };
-
-        if (evt.id.startsWith('temp-')) {
-          // Create new doc
-          const newDocRef = doc(collection(db, 'events'));
-          batch.set(newDocRef, dataToSave);
-        } else {
-          // Update existing doc
-          const docRef = doc(db, 'events', evt.id);
-          batch.update(docRef, dataToSave);
-        }
-      });
-
-      await batch.commit();
-      
-      // 3. Cleanup
-      // If we deleted the current event, adjust index safely
-      if (currentEventIndex >= processedEvents.length) {
-         updateGlobalState({ currentEventIndex: Math.max(0, processedEvents.length - 1) });
-      }
-
+      alert("Change Request Submitted to Orchestrator.");
       setIsEditing(false);
     } catch (e) {
-      console.error("Save failed", e);
-      alert("Failed to save changes. Please try again.");
+      console.error("Submission failed", e);
+      alert("Failed to submit request.");
     } finally {
       setIsSaving(false);
     }
   };
 
-
-  // --- Auth Logic ---
   const handleEditClick = () => {
     if (isEditing) {
-      // User is clicking SAVE
-      saveChanges();
+      // User is clicking SAVE -> Submit Provision
+      submitProvision();
     } else {
-      // User is clicking EDIT -> Open Auth
-      setShowAuthModal(true);
-      setAuthError(false);
-      setPasswordInput('');
+      // User is clicking EDIT -> Enter Edit Mode Directly (No Password)
+      setDraftEvents([...events]);
+      setIsEditing(true);
     }
   };
 
-  const verifyPassword = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (passwordInput === 'poopfart') {
-      setIsEditing(true);
-      setDraftEvents([...events]); // Initialize draft with current events
-      setShowAuthModal(false);
+  // --- Provisions Management ---
+
+  const handleProvisionsClick = () => {
+      setShowAuthModal(true);
       setPasswordInput('');
       setAuthError(false);
+  };
+
+  const verifyPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput === 'christmas') {
+      setShowAuthModal(false);
+      fetchProvisions();
+      setShowProvisionsModal(true);
     } else {
       setAuthError(true);
     }
   };
 
+  const fetchProvisions = () => {
+      const q = query(collection(db, 'provisions'), where('type', '==', 'event_tracker'), orderBy('timestamp', 'desc'));
+      const unsub = onSnapshot(q, (snapshot) => {
+          const provs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Provision));
+          setPendingProvisions(provs);
+      });
+  };
+
+  const approveProvision = async (provision: Provision) => {
+      try {
+        const batch = writeBatch(db);
+        
+        // 1. Delete all existing events
+        events.forEach(evt => {
+            batch.delete(doc(db, 'events', evt.id));
+        });
+
+        // 2. Create new events from provision
+        provision.events.forEach((evt, index) => {
+            const newDocRef = doc(collection(db, 'events')); // Generate new IDs to be clean
+            batch.set(newDocRef, {
+                title: evt.title,
+                titlePt: evt.titlePt || evt.title,
+                time: evt.time,
+                order: index
+            });
+        });
+
+        // 3. Delete Provision
+        batch.delete(doc(db, 'provisions', provision.id));
+
+        await batch.commit();
+        setExpandedProvisionId(null);
+      } catch (e) {
+          console.error("Approval failed", e);
+          alert("Failed to approve provision.");
+      }
+  };
+
+  const rejectProvision = async (id: string) => {
+      try {
+          await deleteDoc(doc(db, 'provisions', id));
+      } catch (e) {
+          console.error("Rejection failed", e);
+      }
+  };
+
+  // --- Render ---
+
   const currentEvent = events[currentEventIndex] || events[0];
   const nextEvent = events[currentEventIndex + 1];
 
-  // Helper to display bilingual title based on language context
   const getDisplayTitle = (evt?: EventItem) => {
     if (!evt) return '';
     if (language === 'pt' && evt.titlePt) return evt.titlePt;
@@ -269,17 +294,17 @@ const EventTracker: React.FC = () => {
   }
 
   return (
-    <div className="bg-gradient-to-br from-green-950/80 to-green-900/80 backdrop-blur-xl border border-green-300/30 rounded-3xl p-6 shadow-2xl flex flex-col justify-between h-full relative overflow-hidden transition-all">
+    <div className="bg-gradient-to-br from-green-950/80 to-green-900/80 backdrop-blur-xl border border-green-300/30 rounded-3xl p-6 shadow-2xl flex flex-col h-full relative overflow-hidden transition-all">
       
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 mb-6 border-b border-green-200/20 pb-4">
+      {/* Header - Fixed Height */}
+      <div className="flex items-center justify-between gap-3 mb-6 border-b border-green-200/20 pb-4 shrink-0">
         <div className="flex items-center gap-3">
             <div className="bg-green-600/20 p-2 rounded-full border border-green-500/50">
             <Calendar className="text-green-300 w-6 h-6" />
             </div>
             <div>
-            <h2 className="text-2xl font-bold text-white tracking-wide font-cinzel">{t('runOfShow')}</h2>
-            <p className="text-green-200/60 text-xs uppercase tracking-wider flex items-center gap-1">
+            <h2 className="text-xl md:text-2xl font-bold text-white tracking-wide font-cinzel truncate">{t('runOfShow')}</h2>
+            <p className="text-green-200/60 text-[10px] md:text-xs uppercase tracking-wider flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
                 {t('timelineControl')}
             </p>
@@ -290,8 +315,9 @@ const EventTracker: React.FC = () => {
             disabled={isSaving}
             className={`p-2 rounded-full transition-all flex items-center gap-2 
               ${isEditing 
-                ? 'bg-green-500 text-white hover:bg-green-400 shadow-[0_0_15px_rgba(34,197,94,0.4)]' 
+                ? 'bg-yellow-500 text-white hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.4)]' 
                 : 'hover:bg-white/10 text-green-300'}`}
+            title={isEditing ? "Submit Changes" : "Edit Schedule"}
         >
             {isSaving ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -303,125 +329,133 @@ const EventTracker: React.FC = () => {
         </button>
       </div>
 
-      {isEditing ? (
-        <div className="flex-1 overflow-y-auto pr-2 space-y-3 mb-4 custom-scrollbar">
-            {draftEvents.map((evt) => (
-                <div key={evt.id} className="flex flex-col gap-2 bg-black/20 p-3 rounded-lg border border-white/5 animate-fade-in-up">
-                    <div className="flex items-center gap-2">
-                      <input 
-                          value={evt.time}
-                          onChange={(e) => handleUpdateDraftField(evt.id, 'time', e.target.value)}
-                          className="bg-transparent text-green-300 font-mono w-20 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors"
-                          placeholder="Time"
-                      />
-                      <input 
-                          value={evt.title}
-                          onChange={(e) => handleUpdateDraftField(evt.id, 'title', e.target.value)}
-                          className="bg-transparent text-white flex-1 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors font-bold"
-                          placeholder="Event Title (English)"
-                      />
-                      <button onClick={() => handleDeleteDraftEvent(evt.id)} className="text-red-400 hover:text-red-300 p-1">
-                          <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    {/* Preview of Translation (Static while editing, updated on save) */}
-                    {evt.titlePt && (
-                      <div className="flex items-center gap-2 pl-24">
-                        <Globe className="w-3 h-3 text-blue-400/50" />
-                        <span className="text-xs text-blue-200/50 italic">{evt.titlePt}</span>
+      {/* Main Content Area - Flexible with min-height 0 to allow scrolling */}
+      <div className="flex-1 flex flex-col min-h-0 relative">
+        {isEditing ? (
+          <div className="flex-1 overflow-y-auto pr-2 space-y-3 mb-4 custom-scrollbar relative">
+              <div className="sticky top-0 z-10 bg-yellow-900/80 backdrop-blur border border-yellow-500/30 p-2 rounded-lg mb-4 text-center">
+                  <p className="text-xs text-yellow-200 font-bold uppercase tracking-wider">
+                      Editing Mode - Submit to Orchestrator
+                  </p>
+              </div>
+              {draftEvents.map((evt) => (
+                  <div key={evt.id} className="flex flex-col gap-2 bg-black/20 p-3 rounded-lg border border-white/5 animate-fade-in-up">
+                      <div className="flex items-center gap-2">
+                        <input 
+                            value={evt.time}
+                            onChange={(e) => handleUpdateDraftField(evt.id, 'time', e.target.value)}
+                            className="bg-transparent text-green-300 font-mono w-20 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors"
+                            placeholder="Time"
+                        />
+                        <input 
+                            value={evt.title}
+                            onChange={(e) => handleUpdateDraftField(evt.id, 'title', e.target.value)}
+                            className="bg-transparent text-white flex-1 text-sm focus:outline-none border-b border-transparent focus:border-green-500 transition-colors font-bold"
+                            placeholder="Event Title (English)"
+                        />
+                        <button onClick={() => handleDeleteDraftEvent(evt.id)} className="text-red-400 hover:text-red-300 p-1">
+                            <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
-                    )}
-                </div>
-            ))}
-            <button onClick={handleAddDraftEvent} className="w-full py-2 flex items-center justify-center gap-2 text-green-400 hover:bg-green-900/30 rounded-lg text-sm border border-dashed border-green-500/30 transition-colors">
-                <Plus className="w-4 h-4" /> {t('addEvent')}
-            </button>
-            <div className="text-center mt-2">
-               <p className="text-[10px] text-green-400/50 flex items-center justify-center gap-1">
-                  <Zap className="w-3 h-3" />
-                  Auto-translates to Portuguese on Save
-               </p>
-            </div>
-        </div>
-      ) : (
-        /* Events Display */
-        <div className="space-y-6 mb-8 animate-fade-in">
-            <div className="relative pl-4 border-l-2 border-yellow-500/50 transition-all duration-300">
-            <span className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]"></span>
-            <p className="text-xs text-yellow-500 uppercase font-bold tracking-widest mb-1">{t('nowPlaying')}</p>
-            <h3 className="text-3xl font-christmas text-white">
-              {getDisplayTitle(currentEvent) || t('noEvents')}
-            </h3>
-            <p className="text-green-300/50 font-mono mt-1">{currentEvent?.time}</p>
-            </div>
-
-            {nextEvent ? (
-                <div className="relative pl-4 border-l-2 border-green-800/50 opacity-60">
-                <span className="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-green-800"></span>
-                <p className="text-xs text-green-500 uppercase font-bold tracking-widest mb-1">{t('upNext')}</p>
-                <h3 className="text-xl font-christmas text-green-200/70">
-                   {getDisplayTitle(nextEvent)}
+                  </div>
+              ))}
+              <button onClick={handleAddDraftEvent} className="w-full py-2 flex items-center justify-center gap-2 text-green-400 hover:bg-green-900/30 rounded-lg text-sm border border-dashed border-green-500/30 transition-colors">
+                  <Plus className="w-4 h-4" /> {t('addEvent')}
+              </button>
+          </div>
+        ) : (
+          <>
+            {/* Events Display Wrapper - Scrolls if content is too large, but allows space for button */}
+            <div className="shrink flex-col overflow-y-auto custom-scrollbar pl-6 pb-2 basis-auto">
+                <div className="relative pl-4 border-l-2 border-yellow-500/50 transition-all duration-300">
+                <span className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]"></span>
+                <p className="text-xs text-yellow-500 uppercase font-bold tracking-widest mb-1">{t('nowPlaying')}</p>
+                <h3 className="text-2xl md:text-3xl font-christmas text-white break-words leading-tight">
+                  {getDisplayTitle(currentEvent) || t('noEvents')}
                 </h3>
-                <p className="text-green-300/30 font-mono mt-1">{nextEvent.time}</p>
+                <p className="text-green-300/50 font-mono mt-1">{currentEvent?.time}</p>
                 </div>
-            ) : (
-                <div className="relative pl-4 border-l-2 border-green-900/30 opacity-30">
-                     <p className="text-xs text-green-700 uppercase font-bold tracking-widest mb-1">{t('upNext')}</p>
-                     <p className="text-sm italic text-green-200/50">End of show</p>
+
+                {nextEvent ? (
+                    <div className="relative pl-4 border-l-2 border-green-800/50 opacity-60 mt-6">
+                    <span className="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-green-800"></span>
+                    <p className="text-xs text-green-500 uppercase font-bold tracking-widest mb-1">{t('upNext')}</p>
+                    <h3 className="text-lg md:text-xl font-christmas text-green-200/70 break-words leading-tight">
+                      {getDisplayTitle(nextEvent)}
+                    </h3>
+                    <p className="text-green-300/30 font-mono mt-1">{nextEvent.time}</p>
+                    </div>
+                ) : (
+                    <div className="relative pl-4 border-l-2 border-green-900/30 opacity-30 mt-6">
+                        <p className="text-xs text-green-700 uppercase font-bold tracking-widest mb-1">{t('upNext')}</p>
+                        <p className="text-sm italic text-green-200/50">End of show</p>
+                    </div>
+                )}
+
+                <div className="flex gap-2 mt-6">
+                    <button 
+                    onClick={handlePrevEvent}
+                    disabled={currentEventIndex === 0}
+                    className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg text-sm transition-colors border 
+                        ${currentEventIndex > 0 
+                            ? 'bg-green-900/30 hover:bg-green-800/30 text-green-300 border-green-700/30' 
+                            : 'bg-transparent text-green-300/20 border-transparent cursor-not-allowed'}`}
+                    >
+                    <ChevronLeft className="w-4 h-4" /> {t('back')}
+                    </button>
+
+                    <button 
+                    onClick={handleNextEvent}
+                    disabled={!nextEvent}
+                    className={`flex-[2] flex items-center justify-center gap-2 py-3 rounded-lg text-sm transition-colors border 
+                        ${nextEvent 
+                            ? 'bg-green-900/50 hover:bg-green-800/50 text-green-300 border-green-700/30' 
+                            : 'bg-transparent text-green-300/20 border-transparent cursor-not-allowed'}`}
+                    >
+                    {t('advance')} <ChevronRight className="w-4 h-4" />
+                    </button>
                 </div>
-            )}
+            </div>
 
-            <div className="flex gap-2">
-                <button 
-                onClick={handlePrevEvent}
-                disabled={currentEventIndex === 0}
-                className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg text-sm transition-colors border 
-                    ${currentEventIndex > 0 
-                        ? 'bg-green-900/30 hover:bg-green-800/30 text-green-300 border-green-700/30' 
-                        : 'bg-transparent text-green-300/20 border-transparent cursor-not-allowed'}`}
-                >
-                <ChevronLeft className="w-4 h-4" /> {t('back')}
-                </button>
+            {/* Provisions Button - Fills the Negative Space */}
+            <button 
+                onClick={handleProvisionsClick}
+                className="flex-grow min-h-[60px] my-3 rounded-xl bg-gradient-to-br from-gray-800 to-black border border-white/10 hover:border-white/30 text-white/60 hover:text-white flex flex-col items-center justify-center gap-1 transition-all group shadow-inner"
+            >
+                <Lock className="w-4 h-4 group-hover:text-yellow-400 transition-colors" />
+                <span className="text-xs font-bold uppercase tracking-widest">Orchestrator Provisions</span>
+            </button>
+          </>
+        )}
+      </div>
 
-                <button 
-                onClick={handleNextEvent}
-                disabled={!nextEvent}
-                className={`flex-[2] flex items-center justify-center gap-2 py-3 rounded-lg text-sm transition-colors border 
-                    ${nextEvent 
-                        ? 'bg-green-900/50 hover:bg-green-800/50 text-green-300 border-green-700/30' 
-                        : 'bg-transparent text-green-300/20 border-transparent cursor-not-allowed'}`}
+      {/* Footer Controls - Vibe Check stays at bottom */}
+      <div className="shrink-0 mt-auto">
+        {/* Energy Level Selector - Full Width */}
+        <div className="bg-black/20 rounded-xl p-2 border border-white/5 flex flex-col justify-center w-full">
+            <div className="flex items-center gap-2 mb-2 justify-center">
+                <Activity className="w-3 h-3 text-green-300" />
+                <h4 className="text-[10px] text-green-100 font-bold uppercase tracking-wider truncate">{t('guestVibe')}</h4>
+            </div>
+            
+            <div className="grid grid-cols-5 gap-1">
+            {Object.values(EnergyLevel).map((level) => (
+                <button
+                key={level}
+                onClick={() => handleUpdateEnergy(level)}
+                className={`
+                    flex flex-col items-center justify-center p-1 rounded-lg transition-all duration-200 min-h-[45px]
+                    ${energyLevel === level ? getEnergyColor(level) + ' shadow-lg' : 'text-gray-500 hover:bg-white/5 bg-black/20 border border-transparent'}
+                `}
                 >
-                {t('advance')} <ChevronRight className="w-4 h-4" />
+                <Zap className={`w-3 h-3 mb-0.5 ${energyLevel === level ? 'fill-current' : ''}`} />
+                <span className="text-[9px] leading-tight w-full text-center font-bold">
+                    {t(level)}
+                </span>
                 </button>
+            ))}
             </div>
         </div>
-      )}
-
-      {/* Energy Level Selector */}
-      <div className="bg-black/20 rounded-xl p-4 border border-white/5 shrink-0">
-        <div className="flex items-center gap-2 mb-3">
-          <Activity className="w-4 h-4 text-green-300" />
-          <h4 className="text-sm text-green-100 font-bold uppercase tracking-wider">{t('guestVibe')}</h4>
-        </div>
-        
-        <div className="grid grid-cols-5 gap-1">
-          {Object.values(EnergyLevel).map((level) => (
-            <button
-              key={level}
-              onClick={() => handleUpdateEnergy(level)}
-              className={`
-                flex flex-col items-center justify-center p-2 rounded-lg text-xs font-bold transition-all duration-200
-                ${energyLevel === level ? getEnergyColor(level) + ' scale-105 shadow-lg' : 'text-gray-500 hover:bg-white/5 bg-black/20 border border-transparent'}
-              `}
-            >
-              <Zap className={`w-4 h-4 mb-1 ${energyLevel === level ? 'fill-current' : ''}`} />
-              <span className="hidden sm:block">{t(level)}</span>
-            </button>
-          ))}
-        </div>
-        <p className="text-center text-xs text-white/30 mt-3 italic flex items-center justify-center gap-1">
-           <Zap className="w-3 h-3 text-green-500/50" /> Live Sync Active
-        </p>
       </div>
 
       {/* Password Modal */}
@@ -439,8 +473,8 @@ const EventTracker: React.FC = () => {
               <div className="w-12 h-12 bg-red-900/30 border border-red-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
                 <Lock className="w-6 h-6 text-red-400" />
               </div>
-              <h3 className="text-lg font-bold text-white font-cinzel">Restricted Access</h3>
-              <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">Orchestrator Clearance Required</p>
+              <h3 className="text-lg font-bold text-white font-cinzel">Orchestrator Access</h3>
+              <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">Review Provisions</p>
             </div>
 
             <form onSubmit={verifyPassword} className="space-y-4">
@@ -457,7 +491,7 @@ const EventTracker: React.FC = () => {
                   className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
                     ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-white/10 focus:border-green-500'}
                   `}
-                  placeholder="Enter Passcode"
+                  placeholder="Password"
                 />
               </div>
               
@@ -465,11 +499,76 @@ const EventTracker: React.FC = () => {
                 type="submit"
                 className="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-green-900/20 transition-all active:scale-95"
               >
-                Unlock
+                Access
               </button>
             </form>
           </div>
         </div>
+      )}
+
+      {/* Provisions List Modal */}
+      {showProvisionsModal && (
+          <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col p-6 animate-fade-in">
+              <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
+                  <h3 className="text-xl font-bold text-white font-cinzel">Pending Provisions</h3>
+                  <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
+                      <X className="w-5 h-5" />
+                  </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-4 custom-scrollbar">
+                  {pendingProvisions.length === 0 ? (
+                      <div className="text-center py-12 text-white/30 italic">No pending requests.</div>
+                  ) : (
+                      pendingProvisions.map((prov) => (
+                          <div key={prov.id} className="bg-gray-900/80 border border-white/10 rounded-xl overflow-hidden">
+                              <button 
+                                onClick={() => setExpandedProvisionId(expandedProvisionId === prov.id ? null : prov.id)}
+                                className="w-full flex items-center justify-between p-4 hover:bg-white/5 transition-colors"
+                              >
+                                  <div className="flex items-center gap-3">
+                                      <FileText className="w-5 h-5 text-yellow-500" />
+                                      <div className="text-left">
+                                          <p className="text-sm font-bold text-white">Schedule Update Request</p>
+                                          <p className="text-xs text-gray-400">
+                                            {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleString() : 'Just now'}
+                                          </p>
+                                      </div>
+                                  </div>
+                                  {expandedProvisionId === prov.id ? <X className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                              </button>
+
+                              {expandedProvisionId === prov.id && (
+                                  <div className="p-4 bg-black/40 border-t border-white/10">
+                                      <div className="space-y-2 mb-4">
+                                          {prov.events.map((evt, idx) => (
+                                              <div key={idx} className="flex gap-2 text-sm text-gray-300">
+                                                  <span className="font-mono text-green-400 w-20 shrink-0">{evt.time}</span>
+                                                  <span>{evt.title}</span>
+                                              </div>
+                                          ))}
+                                      </div>
+                                      <div className="flex gap-2">
+                                          <button 
+                                            onClick={() => approveProvision(prov)}
+                                            className="flex-1 bg-green-600 hover:bg-green-500 text-white py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                                          >
+                                              <Check className="w-4 h-4" /> Approve
+                                          </button>
+                                          <button 
+                                            onClick={() => rejectProvision(prov.id)}
+                                            className="flex-1 bg-red-900/50 hover:bg-red-900/80 text-red-200 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                                          >
+                                              <X className="w-4 h-4" /> Decline
+                                          </button>
+                                      </div>
+                                  </div>
+                              )}
+                          </div>
+                      ))
+                  )}
+              </div>
+          </div>
       )}
 
     </div>

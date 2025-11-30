@@ -1,8 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Clock, Gift, Settings, Bell, X, Loader2, Lock, KeyRound } from 'lucide-react';
+import { Clock, Gift, Settings, Bell, X, Loader2, Lock, KeyRound, Check, ChevronDown } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
-import { doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, Timestamp, collection, addDoc, query, where, orderBy, deleteDoc, serverTimestamp } from 'firebase/firestore';
+
+interface Provision {
+  id: string;
+  type: 'santa_countdown';
+  targetTime: any; // Firestore Timestamp
+  timestamp: any;
+}
 
 const SantaCountdown: React.FC = () => {
   const { t } = useLanguage();
@@ -14,11 +21,14 @@ const SantaCountdown: React.FC = () => {
   // Local View State
   const [localEditMode, setLocalEditMode] = useState(false);
 
-  // Auth State
+  // Provisions / Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProvisionsModal, setShowProvisionsModal] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState(false);
-  const [pendingTargetDate, setPendingTargetDate] = useState<Date | null>(null);
+  
+  // Provisions Data
+  const [pendingProvisions, setPendingProvisions] = useState<Provision[]>([]);
 
   // Time Selection State
   const [selectedHour, setSelectedHour] = useState(10);
@@ -315,9 +325,9 @@ const SantaCountdown: React.FC = () => {
     scheduler();
   };
 
-  // --- SETUP & AUTH ---
+  // --- SETUP & PROVISIONS ---
 
-  const handleStartClick = () => {
+  const handleStartClick = async () => {
     // Calculate target date
     const now = new Date();
     let targetDate = new Date();
@@ -333,32 +343,22 @@ const SantaCountdown: React.FC = () => {
         targetDate.setDate(targetDate.getDate() + 1);
     }
 
-    setPendingTargetDate(targetDate);
-    setShowAuthModal(true);
-    setPasswordInput('');
-    setAuthError(false);
-  };
+    try {
+        // Start audio engine on user interaction
+        initAudioEngine();
+        
+        // Submit Provision instead of direct update
+        await addDoc(collection(db, 'provisions'), {
+            type: 'santa_countdown',
+            targetTime: Timestamp.fromDate(targetDate),
+            timestamp: serverTimestamp()
+        });
 
-  const verifyPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (passwordInput === 'poopfart') {
-      // Success
-      if (pendingTargetDate) {
-          try {
-              // Start audio engine on user interaction
-              initAudioEngine();
-              
-              await setDoc(doc(db, 'state', 'countdown'), {
-                  targetTime: Timestamp.fromDate(pendingTargetDate)
-              });
-              setLocalEditMode(false);
-          } catch (e) {
-              console.error("Error synchronizing countdown:", e);
-          }
-      }
-      setShowAuthModal(false);
-    } else {
-      setAuthError(true);
+        alert("Countdown Request Submitted to Orchestrator.");
+        setLocalEditMode(false);
+    } catch (e) {
+        console.error("Error submitting provision:", e);
+        alert("Error submitting request.");
     }
   };
 
@@ -368,6 +368,55 @@ const SantaCountdown: React.FC = () => {
 
   const handleCancelEdit = () => {
     setLocalEditMode(false);
+  };
+
+  // --- Provisions Management ---
+
+  const handleProvisionsClick = () => {
+      setShowAuthModal(true);
+      setPasswordInput('');
+      setAuthError(false);
+  };
+
+  const verifyPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput === 'christmas') {
+      setShowAuthModal(false);
+      fetchProvisions();
+      setShowProvisionsModal(true);
+    } else {
+      setAuthError(true);
+    }
+  };
+
+  const fetchProvisions = () => {
+      const q = query(collection(db, 'provisions'), where('type', '==', 'santa_countdown'), orderBy('timestamp', 'desc'));
+      const unsub = onSnapshot(q, (snapshot) => {
+          const provs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Provision));
+          setPendingProvisions(provs);
+      });
+  };
+
+  const approveProvision = async (provision: Provision) => {
+      try {
+        // 1. Update State
+        await setDoc(doc(db, 'state', 'countdown'), {
+            targetTime: provision.targetTime
+        });
+
+        // 2. Delete Provision
+        await deleteDoc(doc(db, 'provisions', provision.id));
+      } catch (e) {
+          console.error("Approval failed", e);
+      }
+  };
+
+  const rejectProvision = async (id: string) => {
+      try {
+          await deleteDoc(doc(db, 'provisions', id));
+      } catch (e) {
+          console.error("Rejection failed", e);
+      }
   };
 
   // Logic: Show setup if no time set in DB OR if user explicitly entered edit mode
@@ -395,7 +444,7 @@ const SantaCountdown: React.FC = () => {
   return (
     <div className={`${containerClasses} backdrop-blur-xl border rounded-3xl p-6 shadow-2xl relative h-full flex flex-col justify-between overflow-hidden transition-all duration-500`}>
       
-      {/* Visual Bubbles/Sparkles for Arrival */}
+      {/* Visual Bubbles/Sparkles for Arrival - z-0 to stay behind content */}
       {isArriving && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
              {[...Array(20)].map((_, i) => (
@@ -415,8 +464,8 @@ const SantaCountdown: React.FC = () => {
           </div>
       )}
 
-      {/* Decorative Icon */}
-      <div className={`absolute top-0 right-0 p-4 pointer-events-none transition-all duration-300 ${isArriving ? 'opacity-30 scale-125 animate-bounce' : 'opacity-10'}`}>
+      {/* Decorative Icon - z-0 to stay behind content */}
+      <div className={`absolute top-0 right-0 p-4 pointer-events-none transition-all duration-300 z-0 ${isArriving ? 'opacity-30 scale-125 animate-bounce' : 'opacity-10'}`}>
         <Gift size={120} className="text-white" />
       </div>
 
@@ -425,10 +474,10 @@ const SantaCountdown: React.FC = () => {
           {isArriving ? <Bell className="text-white w-6 h-6" /> : <Clock className="text-blue-300 w-6 h-6" />}
         </div>
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-wide font-cinzel">
+          <h2 className="text-xl md:text-2xl font-bold text-white tracking-wide font-cinzel">
             {isArriving ? t('santasEntrance') : t('santaArrival')}
           </h2>
-          <p className={`${isArriving ? 'text-white' : 'text-blue-200/60'} text-xs uppercase tracking-wider`}>
+          <p className={`${isArriving ? 'text-white' : 'text-blue-200/60'} text-[10px] md:text-xs uppercase tracking-wider`}>
             {isArriving ? t('goGoGo') : t('grandEntrance')}
           </p>
         </div>
@@ -437,7 +486,7 @@ const SantaCountdown: React.FC = () => {
         {!isArriving && !showSetup && (
             <button 
                 onClick={handleSettingsClick}
-                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-blue-200 transition-colors"
+                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-blue-200 transition-colors z-20"
             >
                 <Settings className="w-4 h-4" />
             </button>
@@ -447,7 +496,7 @@ const SantaCountdown: React.FC = () => {
         {localEditMode && targetTime && (
             <button 
                 onClick={handleCancelEdit}
-                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-red-200 transition-colors"
+                className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-red-200 transition-colors z-20"
                 title="Cancel Edit"
             >
                 <X className="w-4 h-4" />
@@ -458,7 +507,7 @@ const SantaCountdown: React.FC = () => {
         {isArriving && (
              <button 
                 onClick={resetCountdown}
-                className="ml-auto p-2 bg-black/40 hover:bg-black/60 rounded-full text-white transition-colors border border-white/20"
+                className="ml-auto p-2 bg-black/40 hover:bg-black/60 rounded-full text-white transition-colors border border-white/20 z-20"
                 title={t('stopAlarm')}
              >
                  <X className="w-6 h-6" />
@@ -522,6 +571,7 @@ const SantaCountdown: React.FC = () => {
                 >
                     {t('startCountdown')}
                 </button>
+                <p className="text-[10px] text-blue-200/40 mt-3 text-center">Submits a request to the Orchestrator.</p>
             </div>
         ) : (
              <div className="text-center w-full">
@@ -577,7 +627,18 @@ const SantaCountdown: React.FC = () => {
         )}
       </div>
 
-      {/* Auth Modal */}
+      {/* Footer Controls - High z-index to ensure clickability */}
+      <div className="absolute bottom-6 right-6 z-50">
+        <button 
+            onClick={handleProvisionsClick}
+            className="w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 flex items-center justify-center text-white/70 hover:text-white transition-all shadow-lg hover:scale-110"
+            title="Orchestrator Provisions"
+        >
+            <Lock className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Password Modal */}
       {showAuthModal && (
         <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6 animate-fade-in">
           <div className="w-full max-w-xs bg-gradient-to-br from-slate-900 to-black border border-blue-500/20 rounded-2xl p-6 shadow-2xl relative">
@@ -592,8 +653,8 @@ const SantaCountdown: React.FC = () => {
               <div className="w-12 h-12 bg-blue-900/30 border border-blue-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
                 <Lock className="w-6 h-6 text-blue-400" />
               </div>
-              <h3 className="text-lg font-bold text-white font-cinzel">Restricted Access</h3>
-              <p className="text-xs text-slate-400 uppercase tracking-wider mt-1">Orchestrator Clearance Required</p>
+              <h3 className="text-lg font-bold text-white font-cinzel">Orchestrator Access</h3>
+              <p className="text-xs text-slate-400 uppercase tracking-wider mt-1">Review Provisions</p>
             </div>
 
             <form onSubmit={verifyPassword} className="space-y-4">
@@ -610,7 +671,7 @@ const SantaCountdown: React.FC = () => {
                   className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
                     ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-blue-500/30 focus:border-blue-500'}
                   `}
-                  placeholder="Enter Passcode"
+                  placeholder="Password"
                 />
               </div>
               
@@ -618,11 +679,61 @@ const SantaCountdown: React.FC = () => {
                 type="submit"
                 className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-blue-900/20 transition-all active:scale-95"
               >
-                Unlock & Set
+                Access
               </button>
             </form>
           </div>
         </div>
+      )}
+
+      {/* Provisions List Modal */}
+      {showProvisionsModal && (
+          <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col p-6 animate-fade-in">
+              <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
+                  <h3 className="text-xl font-bold text-white font-cinzel">Countdown Requests</h3>
+                  <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
+                      <X className="w-5 h-5" />
+                  </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-4 custom-scrollbar">
+                  {pendingProvisions.length === 0 ? (
+                      <div className="text-center py-12 text-white/30 italic">No pending requests.</div>
+                  ) : (
+                      pendingProvisions.map((prov) => {
+                          const date = new Date(prov.targetTime.seconds * 1000);
+                          const timeStr = date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+                          return (
+                            <div key={prov.id} className="bg-slate-900/80 border border-blue-500/20 rounded-xl overflow-hidden p-4 flex items-center justify-between">
+                                <div className="flex items-center gap-4">
+                                    <Clock className="w-5 h-5 text-blue-400" />
+                                    <div>
+                                        <p className="text-lg font-bold text-white">Target: {timeStr}</p>
+                                        <p className="text-xs text-gray-400">
+                                          Requested: {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleTimeString() : 'Just now'}
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-2">
+                                    <button 
+                                      onClick={() => approveProvision(prov)}
+                                      className="p-2 bg-green-600 hover:bg-green-500 rounded-lg text-white"
+                                    >
+                                        <Check className="w-5 h-5" />
+                                    </button>
+                                    <button 
+                                      onClick={() => rejectProvision(prov.id)}
+                                      className="p-2 bg-red-900/50 hover:bg-red-900/80 text-red-200 rounded-lg"
+                                    >
+                                        <X className="w-5 h-5" />
+                                    </button>
+                                </div>
+                            </div>
+                          );
+                      })
+                  )}
+              </div>
+          </div>
       )}
 
       <style>{`
