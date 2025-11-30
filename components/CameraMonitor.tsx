@@ -61,7 +61,7 @@ const LiveVideoPlayer: React.FC<{
     
     const playPromise = video.play();
     if (playPromise) {
-      playPromise.catch(e => console.log("Autoplay blocked", e));
+      playPromise.catch(() => {});
     }
 
     // --- FIX 3: LATENCY CATCHUP ENGINE ---
@@ -73,7 +73,6 @@ const LiveVideoPlayer: React.FC<{
         const lag = liveEdge - video.currentTime;
         
         if (lag > LATENCY_CATCHUP_THRESHOLD) {
-          console.log(`[LiveVideo] Catching up: ${lag.toFixed(2)}s behind live`);
           video.currentTime = liveEdge - 0.1; // Jump to ~100ms behind live edge
         }
       }
@@ -83,7 +82,6 @@ const LiveVideoPlayer: React.FC<{
     const handleCanPlay = () => catchUpToLive();
     const handlePlaying = () => catchUpToLive();
     const handleStalled = () => {
-      console.log('[LiveVideo] Stalled, attempting recovery');
       catchUpToLive();
     };
     const handleWaiting = () => catchUpToLive();
@@ -101,17 +99,14 @@ const LiveVideoPlayer: React.FC<{
     const audioTrack = stream.getAudioTracks()[0];
 
     const handleTrackEnded = () => {
-      console.warn('[LiveVideo] Video track ended unexpectedly');
       onTrackLost?.();
     };
 
     const handleTrackMute = () => {
-      console.warn('[LiveVideo] Video track muted (possible ICE issue)');
       // Don't immediately trigger onTrackLost - wait to see if it recovers
     };
 
     const handleTrackUnmute = () => {
-      console.log('[LiveVideo] Video track unmuted, catching up');
       catchUpToLive();
     };
 
@@ -188,7 +183,7 @@ const CameraGridItem: React.FC<{
           }
         }
       } catch (e) {
-        console.error("Audio Engine failed:", e);
+        // Silent fail
       }
     };
 
@@ -207,7 +202,7 @@ const CameraGridItem: React.FC<{
       if (cam.isMuted) {
         audioCtxRef.current.suspend();
       } else {
-        audioCtxRef.current.resume().catch(console.error);
+        audioCtxRef.current.resume().catch(() => {});
       }
     }
   }, [cam.isMuted]);
@@ -412,10 +407,8 @@ const CameraMonitor: React.FC = () => {
              // Only request if not already active or released
              if (!wakeLockRef.current || (wakeLockRef.current as any).released) {
                  wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
-                 console.log("Camera Wake Lock Acquired");
                  
                  wakeLockRef.current.addEventListener('release', () => {
-                     console.log("Camera Wake Lock Released");
                      // Auto-reacquire if we still want it and document is visible
                      if (wantWakeLockRef.current && document.visibilityState === 'visible') {
                          requestWakeLock();
@@ -424,7 +417,7 @@ const CameraMonitor: React.FC = () => {
              }
         }
     } catch (err) {
-        console.warn("Wake Lock failed", err);
+        // Silent fail
     }
   }, []);
 
@@ -459,12 +452,9 @@ const CameraMonitor: React.FC = () => {
 
     // Can't reconnect without peer
     if (!peerRef.current || peerRef.current.destroyed) {
-      console.warn('[Viewer] Cannot reconnect - peer destroyed');
       return null;
     }
 
-    console.log('[Viewer] Reconnecting data channel to', camPeerId);
-    
     // Update UI to show reconnecting
     updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'reconnecting');
 
@@ -472,14 +462,12 @@ const CameraMonitor: React.FC = () => {
       const conn = peerRef.current!.connect(camPeerId, { reliable: true });
       
       const timeout = setTimeout(() => {
-        console.warn('[Viewer] Data reconnection timeout');
         updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'disconnected');
         resolve(null);
       }, 5000);
 
       conn.on('open', () => {
         clearTimeout(timeout);
-        console.log('[Viewer] Data channel reconnected to', camPeerId);
         activeDataConnsRef.current.set(camPeerId, conn);
         updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'connected');
         setupDataConnKeepalive(camPeerId, conn);
@@ -488,7 +476,6 @@ const CameraMonitor: React.FC = () => {
 
       conn.on('error', (err) => {
         clearTimeout(timeout);
-        console.error('[Viewer] Data reconnection error', err);
         updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'disconnected');
         resolve(null);
       });
@@ -543,7 +530,7 @@ const CameraMonitor: React.FC = () => {
         silentAudioRef.current.volume = 0.01;
         await silentAudioRef.current.play();
       } catch (e) {
-        console.warn("Silent audio failed", e);
+        // Silent fail
       }
     }
     
@@ -592,12 +579,10 @@ const CameraMonitor: React.FC = () => {
       peerRef.current = peer;
 
       peer.on('open', (id) => {
-        console.log('CAMERA: Feed Active with ID:', id);
+        // console.log('CAMERA: Feed Active with ID:', id);
       });
 
       peer.on('connection', (conn) => {
-        console.log("CAMERA: Data connection from", conn.peer);
-        
         // Store this connection for command handling
         cameraDataConnsRef.current.set(conn.peer, conn);
 
@@ -607,7 +592,6 @@ const CameraMonitor: React.FC = () => {
 
         conn.on('data', (data: any) => {
           if (data?.type === 'REQUEST_FEED') {
-            console.log("CAMERA: Initiating reverse media call to", conn.peer);
             if (localStreamRef.current && peerRef.current) {
               const call = peerRef.current.call(conn.peer, localStreamRef.current);
               activeMediaCallsRef.current.set(conn.peer, call);
@@ -616,10 +600,7 @@ const CameraMonitor: React.FC = () => {
               if (call.peerConnection) {
                 call.peerConnection.oniceconnectionstatechange = () => {
                   const state = call.peerConnection?.iceConnectionState;
-                  console.log(`[Camera] ICE state for ${conn.peer}: ${state}`);
-                  
                   if (state === 'disconnected' || state === 'failed') {
-                    console.warn('[Camera] ICE connection issue, attempting recovery');
                     // Could implement ICE restart here if needed
                   }
                 };
@@ -628,11 +609,10 @@ const CameraMonitor: React.FC = () => {
               call.on('close', () => {
                 activeMediaCallsRef.current.delete(conn.peer);
               });
-              call.on('error', (e) => console.error("CAMERA: Call error", e));
+              call.on('error', (e) => {});
             }
           }
           if (data?.type === 'SWITCH_CAMERA') {
-            console.log("CAMERA: Switching camera requested");
             switchCamera();
           }
           if (data?.type === 'PING') {
@@ -651,7 +631,6 @@ const CameraMonitor: React.FC = () => {
       });
 
       peer.on('error', (err) => {
-        console.error("CAMERA: Peer Error", err);
         if (err.type === 'unavailable-id') {
           peer.destroy();
           setTimeout(() => startCamera(currentFacingMode), 500);
@@ -659,7 +638,6 @@ const CameraMonitor: React.FC = () => {
       });
 
     } catch (err) {
-      console.error("Camera access denied:", err);
       setRole('idle');
       alert(t('micAccessDenied'));
     }
@@ -698,7 +676,7 @@ const CameraMonitor: React.FC = () => {
       const newAudioTrack = newStream.getAudioTracks()[0];
 
       // 2. Replace tracks with error handling
-      const replaceResults = await Promise.allSettled(
+      await Promise.allSettled(
         Array.from(activeMediaCallsRef.current.entries()).map(async ([peerId, call]) => {
           const pc = call.peerConnection;
           if (!pc) return;
@@ -710,7 +688,6 @@ const CameraMonitor: React.FC = () => {
               try {
                 await sender.replaceTrack(newVideoTrack);
               } catch (e) {
-                console.error(`[Camera] replaceTrack failed for ${peerId}, attempting renegotiation`, e);
                 // FIX 2: Fallback - restart the call if replaceTrack fails
                 await fallbackRenegotiate(peerId, newStream);
               }
@@ -719,7 +696,7 @@ const CameraMonitor: React.FC = () => {
               try {
                 await sender.replaceTrack(newAudioTrack);
               } catch (e) {
-                console.error('[Camera] Audio replaceTrack failed', e);
+                // Silent fail for audio track replacement
               }
             }
           }
@@ -734,16 +711,13 @@ const CameraMonitor: React.FC = () => {
       updateLocalStream(newStream);
       facingModeRef.current = newMode;
 
-      console.log('[Camera] Switch complete, results:', replaceResults);
-
     } catch (e) {
-      console.error("Failed to switch camera:", e);
+      // Failed to switch
     }
   };
 
   // FIX 2: Fallback renegotiation if replaceTrack fails
   const fallbackRenegotiate = async (viewerPeerId: string, newStream: MediaStream) => {
-    console.log(`[Camera] Fallback renegotiation for ${viewerPeerId}`);
     
     // Close old call
     const oldCall = activeMediaCallsRef.current.get(viewerPeerId);
@@ -793,7 +767,6 @@ const CameraMonitor: React.FC = () => {
     peerRef.current = peer;
 
     peer.on('open', (id) => {
-      console.log('VIEWER: Ready with ID:', id);
       setIsViewerReady(true);
     });
 
@@ -833,7 +806,7 @@ const CameraMonitor: React.FC = () => {
       });
 
       call.on('error', (e) => {
-        console.error("VIEWER: Call stream error", e);
+        // error
       });
 
       call.on('close', () => {
@@ -843,7 +816,6 @@ const CameraMonitor: React.FC = () => {
     });
 
     peer.on('error', (err) => {
-      console.error("VIEWER: Peer error", err);
       setConnStatus('error');
       setConnMessage(t('connectionError'));
     });
@@ -896,7 +868,6 @@ const CameraMonitor: React.FC = () => {
     });
 
     conn.on('error', (err) => {
-      console.error("VIEWER: Data conn error", err);
       clearTimeout(timeoutId);
       setConnStatus('error');
       setConnMessage(t('hqNotFound'));
@@ -944,14 +915,11 @@ const CameraMonitor: React.FC = () => {
     if (conn && conn.open) {
       try {
         conn.send({ type: 'SWITCH_CAMERA' });
-        console.log('[Viewer] Flip command sent successfully');
       } catch (e) {
-        console.error('[Viewer] Failed to send flip command', e);
         // Mark as disconnected, will reconnect on next attempt
         updateCameraDataConnStatus(id, 'disconnected');
       }
     } else {
-      console.warn('[Viewer] Could not send flip command - no connection');
       alert('Control channel disconnected. Please wait for reconnection or remove and re-add the camera.');
     }
   }, [ensureDataConnection, updateCameraDataConnStatus]);

@@ -424,7 +424,7 @@ const SantaCountdown: React.FC = () => {
         </div>
         {!isSettingTime && !isArriving && (
             <button 
-                onClick={() => setIsSettingTime(true)}
+                onClick={resetCountdown}
                 className="ml-auto p-2 bg-white/5 hover:bg-white/10 rounded-full text-blue-200 transition-colors"
             >
                 <Settings className="w-4 h-4" />
