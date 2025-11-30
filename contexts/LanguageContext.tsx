@@ -80,6 +80,26 @@ const translations: Record<string, Record<Language, string>> = {
   noEvents: { en: "No Events", pt: "Sem Eventos" },
   newEvent: { en: "New Event", pt: "Novo Evento" },
 
+  // Provisions / Orchestrator
+  orchestratorProvisions: { en: "Orchestrator Provisions", pt: "Provisões do Orquestrador" },
+  orchestratorAccess: { en: "Orchestrator Access", pt: "Acesso de Orquestrador" },
+  reviewProvisions: { en: "Review Provisions", pt: "Rever Provisões" },
+  access: { en: "Access", pt: "Aceder" },
+  pendingProvisions: { en: "Pending Provisions", pt: "Provisões Pendentes" },
+  countdownRequests: { en: "Countdown Requests", pt: "Pedidos de Contagem" },
+  noPendingRequests: { en: "No pending requests.", pt: "Sem pedidos pendentes." },
+  scheduleUpdateRequest: { en: "Schedule Update Request", pt: "Pedido de Atualização de Horário" },
+  approve: { en: "Approve", pt: "Aprovar" },
+  decline: { en: "Decline", pt: "Recusar" },
+  target: { en: "Target", pt: "Alvo" },
+  requested: { en: "Requested", pt: "Pedido" },
+  justNow: { en: "Just now", pt: "Agora mesmo" },
+  directOverride: { en: "Direct Override", pt: "Substituição Direta" },
+  editChanges: { en: "Edit Changes", pt: "Editar Alterações" },
+  saveAndApprove: { en: "Save & Approve", pt: "Guardar e Aprovar" },
+  cancel: { en: "Cancel", pt: "Cancelar" },
+  password: { en: "Password", pt: "Palavra-passe" },
+
   // Energy Levels
   Sleepy: { en: "Sleepy", pt: "Sonolento" },
   Calm: { en: "Calm", pt: "Calmo" },

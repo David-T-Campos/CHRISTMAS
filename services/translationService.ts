@@ -16,7 +16,7 @@ export const translateToPortuguese = async (text: string): Promise<string> => {
     
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
-      contents: `Translate the following event title from English to Portuguese PORTUAGL. Keep it concise and suitable for a formal event schedule. Return ONLY the translated text, no quotes or explanations.\n\nText: "${text}"`,
+      contents: `Translate the following event title from English to Portuguese (PORTUGAL). Do not put PT next to the translated tet or antyhing like that. Keep it concise and suitable for a formal event schedule. Return ONLY the translated text, no quotes or explanations.\n\nText: "${text}"`,
     });
 
     const translatedText = response.text?.trim();

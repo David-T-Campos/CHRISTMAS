@@ -31,6 +31,7 @@ const EventTracker: React.FC = () => {
   
   // UI State
   const [isEditing, setIsEditing] = useState(false);
+  const [isDirectWrite, setIsDirectWrite] = useState(false); // New: Direct Override Mode
   const [isSaving, setIsSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const initializedRef = useRef(false);
@@ -41,12 +42,16 @@ const EventTracker: React.FC = () => {
   // Provisions / Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showProvisionsModal, setShowProvisionsModal] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false); // New: Auth State
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState(false);
   
   // Provisions Data
   const [pendingProvisions, setPendingProvisions] = useState<Provision[]>([]);
   const [expandedProvisionId, setExpandedProvisionId] = useState<string | null>(null);
+  
+  // Inline Editing for Provisions
+  const [editingProvisionData, setEditingProvisionData] = useState<EventItem[] | null>(null);
 
   // --- Firestore Subscriptions ---
   useEffect(() => {
@@ -168,15 +173,37 @@ const EventTracker: React.FC = () => {
         return draftEvt;
       }));
 
-      // 2. Submit to Provisions Collection instead of Live Events
-      await addDoc(collection(db, 'provisions'), {
-          type: 'event_tracker',
-          events: processedEvents,
-          timestamp: serverTimestamp()
-      });
+      if (isDirectWrite) {
+          // DIRECT OVERRIDE MODE: Write directly to events collection
+          const batch = writeBatch(db);
+          // Delete existing
+          events.forEach(evt => {
+              batch.delete(doc(db, 'events', evt.id));
+          });
+          // Create new
+          processedEvents.forEach((evt, index) => {
+              const newDocRef = doc(collection(db, 'events'));
+              batch.set(newDocRef, {
+                  title: evt.title,
+                  titlePt: evt.titlePt || evt.title,
+                  time: evt.time,
+                  order: index
+              });
+          });
+          await batch.commit();
+          alert(t('saveAndApprove'));
+      } else {
+          // PROVISION MODE: Submit to Provisions Collection
+          await addDoc(collection(db, 'provisions'), {
+              type: 'event_tracker',
+              events: processedEvents,
+              timestamp: serverTimestamp()
+          });
+          alert(t('scheduleUpdateRequest'));
+      }
 
-      alert("Change Request Submitted to Orchestrator.");
       setIsEditing(false);
+      setIsDirectWrite(false);
     } catch (e) {
       console.error("Submission failed", e);
       alert("Failed to submit request.");
@@ -190,23 +217,29 @@ const EventTracker: React.FC = () => {
       // User is clicking SAVE -> Submit Provision
       submitProvision();
     } else {
-      // User is clicking EDIT -> Enter Edit Mode Directly (No Password)
+      // User is clicking EDIT -> Enter Edit Mode Directly
       setDraftEvents([...events]);
       setIsEditing(true);
+      setIsDirectWrite(false); // Default to request mode from main screen
     }
   };
 
   // --- Provisions Management ---
 
   const handleProvisionsClick = () => {
-      setShowAuthModal(true);
-      setPasswordInput('');
-      setAuthError(false);
+      if (isAuthenticated) {
+          setShowProvisionsModal(true);
+      } else {
+          setShowAuthModal(true);
+          setPasswordInput('');
+          setAuthError(false);
+      }
   };
 
   const verifyPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (passwordInput === 'christmas') {
+      setIsAuthenticated(true);
       setShowAuthModal(false);
       setShowProvisionsModal(true);
     } else {
@@ -218,8 +251,6 @@ const EventTracker: React.FC = () => {
   useEffect(() => {
     if (!showProvisionsModal) return;
 
-    // NOTE: Removed 'orderBy' to avoid missing index errors in Firebase.
-    // We sort client-side instead.
     const q = query(collection(db, 'provisions'), where('type', '==', 'event_tracker'));
     
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -240,7 +271,35 @@ const EventTracker: React.FC = () => {
     return () => unsubscribe();
   }, [showProvisionsModal]);
 
-  const approveProvision = async (provision: Provision) => {
+  // Handle expanding a provision to edit it
+  const handleExpandProvision = (prov: Provision) => {
+      if (expandedProvisionId === prov.id) {
+          setExpandedProvisionId(null);
+          setEditingProvisionData(null);
+      } else {
+          setExpandedProvisionId(prov.id);
+          // Clone the events for editing
+          setEditingProvisionData(prov.events.map(e => ({...e})));
+      }
+  };
+
+  const handleEditProvisionEvent = (index: number, field: keyof EventItem, value: string) => {
+      if (!editingProvisionData) return;
+      const newData = [...editingProvisionData];
+      newData[index] = { ...newData[index], [field]: value };
+      setEditingProvisionData(newData);
+  };
+
+  const approveProvision = async (provisionId: string) => {
+      // Use editingProvisionData if available for this ID, otherwise use the original provision
+      // But we need the provision object to know the ID
+      const provision = pendingProvisions.find(p => p.id === provisionId);
+      if (!provision) return;
+
+      const eventsToSave = (expandedProvisionId === provisionId && editingProvisionData) 
+          ? editingProvisionData 
+          : provision.events;
+
       try {
         const batch = writeBatch(db);
         
@@ -249,9 +308,9 @@ const EventTracker: React.FC = () => {
             batch.delete(doc(db, 'events', evt.id));
         });
 
-        // 2. Create new events from provision
-        provision.events.forEach((evt, index) => {
-            const newDocRef = doc(collection(db, 'events')); // Generate new IDs to be clean
+        // 2. Create new events
+        eventsToSave.forEach((evt, index) => {
+            const newDocRef = doc(collection(db, 'events')); // Generate new IDs
             batch.set(newDocRef, {
                 title: evt.title,
                 titlePt: evt.titlePt || evt.title,
@@ -261,10 +320,11 @@ const EventTracker: React.FC = () => {
         });
 
         // 3. Delete Provision
-        batch.delete(doc(db, 'provisions', provision.id));
+        batch.delete(doc(db, 'provisions', provisionId));
 
         await batch.commit();
         setExpandedProvisionId(null);
+        setEditingProvisionData(null);
       } catch (e) {
           console.error("Approval failed", e);
           alert("Failed to approve provision.");
@@ -274,9 +334,21 @@ const EventTracker: React.FC = () => {
   const rejectProvision = async (id: string) => {
       try {
           await deleteDoc(doc(db, 'provisions', id));
+          if (expandedProvisionId === id) {
+              setExpandedProvisionId(null);
+              setEditingProvisionData(null);
+          }
       } catch (e) {
           console.error("Rejection failed", e);
       }
+  };
+
+  // Direct Add/Edit from Orchestrator Modal
+  const handleDirectOverride = () => {
+      setShowProvisionsModal(false);
+      setDraftEvents([...events]);
+      setIsEditing(true);
+      setIsDirectWrite(true);
   };
 
   // --- Render ---
@@ -350,9 +422,9 @@ const EventTracker: React.FC = () => {
       <div className="flex-1 flex flex-col min-h-0 relative">
         {isEditing ? (
           <div className="flex-1 overflow-y-auto pr-2 space-y-3 mb-4 custom-scrollbar relative">
-              <div className="sticky top-0 z-10 bg-yellow-900/80 backdrop-blur border border-yellow-500/30 p-2 rounded-lg mb-4 text-center">
-                  <p className="text-xs text-yellow-200 font-bold uppercase tracking-wider">
-                      Editing Mode - Submit to Orchestrator
+              <div className={`sticky top-0 z-10 backdrop-blur border p-2 rounded-lg mb-4 text-center ${isDirectWrite ? 'bg-red-900/80 border-red-500/30' : 'bg-yellow-900/80 border-yellow-500/30'}`}>
+                  <p className={`text-xs font-bold uppercase tracking-wider ${isDirectWrite ? 'text-red-200' : 'text-yellow-200'}`}>
+                      {isDirectWrite ? t('directOverride') : t('scheduleUpdateRequest')}
                   </p>
               </div>
               {draftEvents.map((evt) => (
@@ -382,7 +454,7 @@ const EventTracker: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Events Display Wrapper - Scrolls if content is too large, but allows space for button */}
+            {/* Events Display Wrapper */}
             <div className="shrink flex-col overflow-y-auto custom-scrollbar pl-6 pb-2 basis-auto">
                 <div className="relative pl-4 border-l-2 border-yellow-500/50 transition-all duration-300">
                 <span className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]"></span>
@@ -440,7 +512,7 @@ const EventTracker: React.FC = () => {
                 className="flex-grow min-h-[60px] my-3 rounded-xl bg-gradient-to-br from-gray-800 to-black border border-white/10 hover:border-white/30 text-white/60 hover:text-white flex flex-col items-center justify-center gap-1 transition-all group shadow-inner"
             >
                 <Lock className="w-4 h-4 group-hover:text-yellow-400 transition-colors" />
-                <span className="text-xs font-bold uppercase tracking-widest">Orchestrator Provisions</span>
+                <span className="text-xs font-bold uppercase tracking-widest">{t('orchestratorProvisions')}</span>
             </button>
           </>
         )}
@@ -490,8 +562,8 @@ const EventTracker: React.FC = () => {
               <div className="w-12 h-12 bg-red-900/30 border border-red-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
                 <Lock className="w-6 h-6 text-red-400" />
               </div>
-              <h3 className="text-lg font-bold text-white font-cinzel">Orchestrator Access</h3>
-              <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">Review Provisions</p>
+              <h3 className="text-lg font-bold text-white font-cinzel">{t('orchestratorAccess')}</h3>
+              <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">{t('reviewProvisions')}</p>
             </div>
 
             <form onSubmit={verifyPassword} className="space-y-4">
@@ -508,7 +580,7 @@ const EventTracker: React.FC = () => {
                   className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
                     ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-white/10 focus:border-green-500'}
                   `}
-                  placeholder="Password"
+                  placeholder={t('password')}
                 />
               </div>
               
@@ -516,7 +588,7 @@ const EventTracker: React.FC = () => {
                 type="submit"
                 className="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-green-900/20 transition-all active:scale-95"
               >
-                Access
+                {t('access')}
               </button>
             </form>
           </div>
@@ -527,28 +599,37 @@ const EventTracker: React.FC = () => {
       {showProvisionsModal && (
           <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col p-6 animate-fade-in">
               <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
-                  <h3 className="text-xl font-bold text-white font-cinzel">Pending Provisions</h3>
-                  <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
-                      <X className="w-5 h-5" />
-                  </button>
+                  <h3 className="text-xl font-bold text-white font-cinzel">{t('pendingProvisions')}</h3>
+                  <div className="flex gap-2">
+                    <button 
+                        onClick={handleDirectOverride}
+                        className="p-2 bg-red-600/20 border border-red-500/50 text-red-300 rounded-full hover:bg-red-600/40 hover:text-white transition-colors"
+                        title={t('directOverride')}
+                    >
+                        <Plus className="w-5 h-5" />
+                    </button>
+                    <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
+                        <X className="w-5 h-5" />
+                    </button>
+                  </div>
               </div>
 
               <div className="flex-1 overflow-y-auto space-y-4 custom-scrollbar">
                   {pendingProvisions.length === 0 ? (
-                      <div className="text-center py-12 text-white/30 italic">No pending requests.</div>
+                      <div className="text-center py-12 text-white/30 italic">{t('noPendingRequests')}</div>
                   ) : (
                       pendingProvisions.map((prov) => (
                           <div key={prov.id} className="bg-gray-900/80 border border-white/10 rounded-xl overflow-hidden">
                               <button 
-                                onClick={() => setExpandedProvisionId(expandedProvisionId === prov.id ? null : prov.id)}
+                                onClick={() => handleExpandProvision(prov)}
                                 className="w-full flex items-center justify-between p-4 hover:bg-white/5 transition-colors"
                               >
                                   <div className="flex items-center gap-3">
                                       <FileText className="w-5 h-5 text-yellow-500" />
                                       <div className="text-left">
-                                          <p className="text-sm font-bold text-white">Schedule Update Request</p>
+                                          <p className="text-sm font-bold text-white">{t('scheduleUpdateRequest')}</p>
                                           <p className="text-xs text-gray-400">
-                                            {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleString() : 'Just now'}
+                                            {t('requested')}: {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleString() : t('justNow')}
                                           </p>
                                       </div>
                                   </div>
@@ -557,26 +638,38 @@ const EventTracker: React.FC = () => {
 
                               {expandedProvisionId === prov.id && (
                                   <div className="p-4 bg-black/40 border-t border-white/10">
-                                      <div className="space-y-2 mb-4">
-                                          {prov.events.map((evt, idx) => (
-                                              <div key={idx} className="flex gap-2 text-sm text-gray-300">
-                                                  <span className="font-mono text-green-400 w-20 shrink-0">{evt.time}</span>
-                                                  <span>{evt.title}</span>
+                                      <div className="space-y-3 mb-4">
+                                          {/* Render Inputs if editing, otherwise text (though we default to editing inputs here for flexibility) */}
+                                          {editingProvisionData?.map((evt, idx) => (
+                                              <div key={idx} className="flex gap-2 items-center">
+                                                  <input 
+                                                    value={evt.time}
+                                                    onChange={(e) => handleEditProvisionEvent(idx, 'time', e.target.value)}
+                                                    className="bg-black/50 text-green-400 w-20 text-sm border border-white/10 rounded px-2 py-1 font-mono focus:border-green-500 focus:outline-none"
+                                                  />
+                                                  <input 
+                                                    value={evt.title}
+                                                    onChange={(e) => handleEditProvisionEvent(idx, 'title', e.target.value)}
+                                                    className="bg-black/50 text-gray-300 flex-1 text-sm border border-white/10 rounded px-2 py-1 focus:border-green-500 focus:outline-none"
+                                                  />
                                               </div>
                                           ))}
                                       </div>
+                                      
                                       <div className="flex gap-2">
                                           <button 
-                                            onClick={() => approveProvision(prov)}
+                                            onClick={() => approveProvision(prov.id)}
                                             className="flex-1 bg-green-600 hover:bg-green-500 text-white py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
                                           >
-                                              <Check className="w-4 h-4" /> Approve
+                                              <Check className="w-4 h-4" /> 
+                                              {/* If data matches original, "Approve", else "Save & Approve" */}
+                                              {JSON.stringify(editingProvisionData) === JSON.stringify(prov.events) ? t('approve') : t('saveAndApprove')}
                                           </button>
                                           <button 
                                             onClick={() => rejectProvision(prov.id)}
                                             className="flex-1 bg-red-900/50 hover:bg-red-900/80 text-red-200 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
                                           >
-                                              <X className="w-4 h-4" /> Decline
+                                              <X className="w-4 h-4" /> {t('decline')}
                                           </button>
                                       </div>
                                   </div>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Clock, Gift, Settings, Bell, X, Loader2, Lock, KeyRound, Check, ChevronDown } from 'lucide-react';
+import { Clock, Gift, Settings, Bell, X, Loader2, Lock, KeyRound, Check, ChevronDown, Plus } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { doc, onSnapshot, setDoc, Timestamp, collection, addDoc, query, where, orderBy, deleteDoc, serverTimestamp } from 'firebase/firestore';
@@ -20,20 +20,28 @@ const SantaCountdown: React.FC = () => {
 
   // Local View State
   const [localEditMode, setLocalEditMode] = useState(false);
+  const [isDirectWrite, setIsDirectWrite] = useState(false); // New: Direct Override Mode
 
   // Provisions / Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showProvisionsModal, setShowProvisionsModal] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState(false);
   
   // Provisions Data
   const [pendingProvisions, setPendingProvisions] = useState<Provision[]>([]);
 
-  // Time Selection State
+  // Time Selection State (Main Setup)
   const [selectedHour, setSelectedHour] = useState(10);
   const [selectedMinute, setSelectedMinute] = useState(0);
   const [selectedPeriod, setSelectedPeriod] = useState('PM');
+
+  // Edit Pending State
+  const [editProvisionId, setEditProvisionId] = useState<string | null>(null);
+  const [editProvHour, setEditProvHour] = useState(10);
+  const [editProvMinute, setEditProvMinute] = useState(0);
+  const [editProvPeriod, setEditProvPeriod] = useState('PM');
 
   // Audio Refs
   const alarmContextRef = useRef<AudioContext | null>(null);
@@ -347,15 +355,24 @@ const SantaCountdown: React.FC = () => {
         // Start audio engine on user interaction
         initAudioEngine();
         
-        // Submit Provision instead of direct update
-        await addDoc(collection(db, 'provisions'), {
-            type: 'santa_countdown',
-            targetTime: Timestamp.fromDate(targetDate),
-            timestamp: serverTimestamp()
-        });
+        if (isDirectWrite) {
+             // DIRECT OVERRIDE: Write to State
+             await setDoc(doc(db, 'state', 'countdown'), {
+                targetTime: Timestamp.fromDate(targetDate)
+            });
+            alert(t('saveAndApprove'));
+        } else {
+            // PROVISION MODE: Submit Request
+            await addDoc(collection(db, 'provisions'), {
+                type: 'santa_countdown',
+                targetTime: Timestamp.fromDate(targetDate),
+                timestamp: serverTimestamp()
+            });
+            alert(t('scheduleUpdateRequest'));
+        }
 
-        alert("Countdown Request Submitted to Orchestrator.");
         setLocalEditMode(false);
+        setIsDirectWrite(false);
     } catch (e) {
         console.error("Error submitting provision:", e);
         alert("Error submitting request.");
@@ -364,6 +381,7 @@ const SantaCountdown: React.FC = () => {
 
   const handleSettingsClick = () => {
     setLocalEditMode(true);
+    setIsDirectWrite(false); // Default to request
   };
 
   const handleCancelEdit = () => {
@@ -373,14 +391,19 @@ const SantaCountdown: React.FC = () => {
   // --- Provisions Management ---
 
   const handleProvisionsClick = () => {
-      setShowAuthModal(true);
-      setPasswordInput('');
-      setAuthError(false);
+      if (isAuthenticated) {
+          setShowProvisionsModal(true);
+      } else {
+          setShowAuthModal(true);
+          setPasswordInput('');
+          setAuthError(false);
+      }
   };
 
   const verifyPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (passwordInput === 'christmas') {
+      setIsAuthenticated(true);
       setShowAuthModal(false);
       setShowProvisionsModal(true);
     } else {
@@ -392,8 +415,6 @@ const SantaCountdown: React.FC = () => {
   useEffect(() => {
     if (!showProvisionsModal) return;
 
-    // NOTE: Removed 'orderBy' to avoid missing index errors in Firebase.
-    // We sort client-side instead.
     const q = query(collection(db, 'provisions'), where('type', '==', 'santa_countdown'));
     
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -414,15 +435,56 @@ const SantaCountdown: React.FC = () => {
     return () => unsubscribe();
   }, [showProvisionsModal]);
 
+  const toggleEditProvision = (prov: Provision) => {
+      if (editProvisionId === prov.id) {
+          setEditProvisionId(null);
+      } else {
+          setEditProvisionId(prov.id);
+          const date = new Date(prov.targetTime.seconds * 1000);
+          let h = date.getHours();
+          const p = h >= 12 ? 'PM' : 'AM';
+          if (h > 12) h -= 12;
+          if (h === 0) h = 12;
+          
+          setEditProvHour(h);
+          setEditProvMinute(date.getMinutes());
+          setEditProvPeriod(p);
+      }
+  };
+
   const approveProvision = async (provision: Provision) => {
       try {
+        let finalDate;
+        
+        if (editProvisionId === provision.id) {
+            // Use edited time
+            const now = new Date();
+            finalDate = new Date();
+            let hours = editProvHour;
+            if (editProvPeriod === 'PM' && hours !== 12) hours += 12;
+            if (editProvPeriod === 'AM' && hours === 12) hours = 0;
+            
+            finalDate.setHours(hours, editProvMinute, 0, 0);
+            
+            // Logic to prevent setting time to yesterday if hours passed
+            // If the time is more than 12 hours in the past relative to now, assume next day?
+            // Simple logic: if constructed time < now - 1 min, add 1 day
+             if (finalDate.getTime() <= now.getTime() - 60000) { 
+                 finalDate.setDate(finalDate.getDate() + 1);
+            }
+        } else {
+            // Use original provision time
+            finalDate = new Date(provision.targetTime.seconds * 1000);
+        }
+
         // 1. Update State
         await setDoc(doc(db, 'state', 'countdown'), {
-            targetTime: provision.targetTime
+            targetTime: Timestamp.fromDate(finalDate)
         });
 
         // 2. Delete Provision
         await deleteDoc(doc(db, 'provisions', provision.id));
+        setEditProvisionId(null);
       } catch (e) {
           console.error("Approval failed", e);
       }
@@ -431,9 +493,16 @@ const SantaCountdown: React.FC = () => {
   const rejectProvision = async (id: string) => {
       try {
           await deleteDoc(doc(db, 'provisions', id));
+          if (editProvisionId === id) setEditProvisionId(null);
       } catch (e) {
           console.error("Rejection failed", e);
       }
+  };
+
+  const handleDirectOverride = () => {
+      setShowProvisionsModal(false);
+      setLocalEditMode(true);
+      setIsDirectWrite(true);
   };
 
   // Logic: Show setup if no time set in DB OR if user explicitly entered edit mode
@@ -536,7 +605,11 @@ const SantaCountdown: React.FC = () => {
         
         {showSetup ? (
             <div className="w-full flex flex-col items-center animate-fade-in-up">
-                <label className="block text-blue-200 text-xs font-bold mb-4 text-center uppercase tracking-widest">{t('setExactTime')}</label>
+                <div className={`mb-4 text-center px-4 py-1 rounded-full border ${isDirectWrite ? 'bg-red-900/30 border-red-500/50' : 'bg-blue-900/30 border-blue-500/50'}`}>
+                    <label className={`block text-xs font-bold uppercase tracking-widest ${isDirectWrite ? 'text-red-300' : 'text-blue-200'}`}>
+                        {isDirectWrite ? t('directOverride') : t('setExactTime')}
+                    </label>
+                </div>
                 
                 <div className="flex items-center justify-center gap-2 mb-6 bg-black/40 p-4 rounded-2xl border border-white/10 shadow-inner">
                     {/* Hours */}
@@ -584,11 +657,18 @@ const SantaCountdown: React.FC = () => {
 
                 <button 
                     onClick={handleStartClick}
-                    className="w-full py-3 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-bold uppercase tracking-widest rounded-xl shadow-lg shadow-blue-900/50 transition-all active:scale-95"
+                    className={`w-full py-3 bg-gradient-to-r text-white font-bold uppercase tracking-widest rounded-xl shadow-lg transition-all active:scale-95
+                        ${isDirectWrite 
+                            ? 'from-red-600 to-red-500 hover:from-red-500 hover:to-red-400 shadow-red-900/50'
+                            : 'from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 shadow-blue-900/50'
+                        }
+                    `}
                 >
-                    {t('startCountdown')}
+                    {isDirectWrite ? t('saveAndApprove') : t('startCountdown')}
                 </button>
-                <p className="text-[10px] text-blue-200/40 mt-3 text-center">Submits a request to the Orchestrator.</p>
+                <p className="text-[10px] text-blue-200/40 mt-3 text-center">
+                    {isDirectWrite ? 'Updates database immediately.' : 'Submits a request to the Orchestrator.'}
+                </p>
             </div>
         ) : (
              <div className="text-center w-full">
@@ -670,8 +750,8 @@ const SantaCountdown: React.FC = () => {
               <div className="w-12 h-12 bg-blue-900/30 border border-blue-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
                 <Lock className="w-6 h-6 text-blue-400" />
               </div>
-              <h3 className="text-lg font-bold text-white font-cinzel">Orchestrator Access</h3>
-              <p className="text-xs text-slate-400 uppercase tracking-wider mt-1">Review Provisions</p>
+              <h3 className="text-lg font-bold text-white font-cinzel">{t('orchestratorAccess')}</h3>
+              <p className="text-xs text-slate-400 uppercase tracking-wider mt-1">{t('reviewProvisions')}</p>
             </div>
 
             <form onSubmit={verifyPassword} className="space-y-4">
@@ -688,7 +768,7 @@ const SantaCountdown: React.FC = () => {
                   className={`w-full bg-black/50 border rounded-lg pl-10 pr-4 py-3 text-white text-sm focus:outline-none transition-all
                     ${authError ? 'border-red-500/50 focus:border-red-500 animate-pulse' : 'border-blue-500/30 focus:border-blue-500'}
                   `}
-                  placeholder="Password"
+                  placeholder={t('password')}
                 />
               </div>
               
@@ -696,7 +776,7 @@ const SantaCountdown: React.FC = () => {
                 type="submit"
                 className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-blue-900/20 transition-all active:scale-95"
               >
-                Access
+                {t('access')}
               </button>
             </form>
           </div>
@@ -707,42 +787,75 @@ const SantaCountdown: React.FC = () => {
       {showProvisionsModal && (
           <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col p-6 animate-fade-in">
               <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
-                  <h3 className="text-xl font-bold text-white font-cinzel">Countdown Requests</h3>
-                  <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
-                      <X className="w-5 h-5" />
-                  </button>
+                  <h3 className="text-xl font-bold text-white font-cinzel">{t('countdownRequests')}</h3>
+                  <div className="flex gap-2">
+                    <button 
+                        onClick={handleDirectOverride}
+                        className="p-2 bg-red-600/20 border border-red-500/50 text-red-300 rounded-full hover:bg-red-600/40 hover:text-white transition-colors"
+                        title={t('directOverride')}
+                    >
+                        <Plus className="w-5 h-5" />
+                    </button>
+                    <button onClick={() => setShowProvisionsModal(false)} className="p-2 bg-white/10 rounded-full text-white hover:bg-white/20">
+                        <X className="w-5 h-5" />
+                    </button>
+                  </div>
               </div>
 
               <div className="flex-1 overflow-y-auto space-y-4 custom-scrollbar">
                   {pendingProvisions.length === 0 ? (
-                      <div className="text-center py-12 text-white/30 italic">No pending requests.</div>
+                      <div className="text-center py-12 text-white/30 italic">{t('noPendingRequests')}</div>
                   ) : (
                       pendingProvisions.map((prov) => {
                           const date = new Date(prov.targetTime.seconds * 1000);
                           const timeStr = date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+                          const isEditingThis = editProvisionId === prov.id;
+                          
                           return (
-                            <div key={prov.id} className="bg-slate-900/80 border border-blue-500/20 rounded-xl overflow-hidden p-4 flex items-center justify-between">
-                                <div className="flex items-center gap-4">
-                                    <Clock className="w-5 h-5 text-blue-400" />
-                                    <div>
-                                        <p className="text-lg font-bold text-white">Target: {timeStr}</p>
-                                        <p className="text-xs text-gray-400">
-                                          Requested: {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleTimeString() : 'Just now'}
-                                        </p>
+                            <div key={prov.id} className="bg-slate-900/80 border border-blue-500/20 rounded-xl overflow-hidden p-4 flex flex-col gap-4">
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-4">
+                                        <Clock className="w-5 h-5 text-blue-400" />
+                                        <div>
+                                            {isEditingThis ? (
+                                                <div className="flex items-center gap-2">
+                                                    <select value={editProvHour} onChange={(e) => setEditProvHour(Number(e.target.value))} className="bg-black text-white p-1 rounded text-sm">
+                                                        {hoursArray.map(h => <option key={h} value={h}>{h}</option>)}
+                                                    </select>
+                                                    <span>:</span>
+                                                    <select value={editProvMinute} onChange={(e) => setEditProvMinute(Number(e.target.value))} className="bg-black text-white p-1 rounded text-sm">
+                                                        {minutesArray.map(m => <option key={m} value={m}>{String(m).padStart(2, '0')}</option>)}
+                                                    </select>
+                                                    <button onClick={() => setEditProvPeriod(editProvPeriod === 'AM' ? 'PM' : 'AM')} className="bg-black text-white p-1 rounded text-sm">
+                                                        {editProvPeriod}
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <p className="text-lg font-bold text-white">{t('target')}: {timeStr}</p>
+                                            )}
+                                            
+                                            <p className="text-xs text-gray-400">
+                                              {t('requested')}: {prov.timestamp ? new Date(prov.timestamp.seconds * 1000).toLocaleTimeString() : t('justNow')}
+                                            </p>
+                                        </div>
                                     </div>
+                                    <button onClick={() => toggleEditProvision(prov)} className="p-2 text-gray-400 hover:text-white">
+                                        <Settings className="w-4 h-4" />
+                                    </button>
                                 </div>
+                                
                                 <div className="flex gap-2">
                                     <button 
                                       onClick={() => approveProvision(prov)}
-                                      className="p-2 bg-green-600 hover:bg-green-500 rounded-lg text-white"
+                                      className="flex-1 bg-green-600 hover:bg-green-500 rounded-lg text-white py-2 flex items-center justify-center gap-2 text-sm font-bold"
                                     >
-                                        <Check className="w-5 h-5" />
+                                        <Check className="w-4 h-4" /> {isEditingThis ? t('saveAndApprove') : t('approve')}
                                     </button>
                                     <button 
                                       onClick={() => rejectProvision(prov.id)}
-                                      className="p-2 bg-red-900/50 hover:bg-red-900/80 text-red-200 rounded-lg"
+                                      className="flex-1 bg-red-900/50 hover:bg-red-900/80 text-red-200 rounded-lg py-2 flex items-center justify-center gap-2 text-sm font-bold"
                                     >
-                                        <X className="w-5 h-5" />
+                                        <X className="w-4 h-4" /> {t('decline')}
                                     </button>
                                 </div>
                             </div>
