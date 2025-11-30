@@ -208,20 +208,37 @@ const EventTracker: React.FC = () => {
     e.preventDefault();
     if (passwordInput === 'christmas') {
       setShowAuthModal(false);
-      fetchProvisions();
       setShowProvisionsModal(true);
     } else {
       setAuthError(true);
     }
   };
 
-  const fetchProvisions = () => {
-      const q = query(collection(db, 'provisions'), where('type', '==', 'event_tracker'), orderBy('timestamp', 'desc'));
-      const unsub = onSnapshot(q, (snapshot) => {
-          const provs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Provision));
-          setPendingProvisions(provs);
-      });
-  };
+  // Fetch provisions when modal is open
+  useEffect(() => {
+    if (!showProvisionsModal) return;
+
+    // NOTE: Removed 'orderBy' to avoid missing index errors in Firebase.
+    // We sort client-side instead.
+    const q = query(collection(db, 'provisions'), where('type', '==', 'event_tracker'));
+    
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+        const provs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Provision));
+        
+        // Client-side Sort: Descending by timestamp
+        provs.sort((a, b) => {
+            const tA = a.timestamp?.seconds || Date.now() / 1000;
+            const tB = b.timestamp?.seconds || Date.now() / 1000;
+            return tB - tA;
+        });
+        
+        setPendingProvisions(provs);
+    }, (error) => {
+        console.error("Error fetching provisions:", error);
+    });
+
+    return () => unsubscribe();
+  }, [showProvisionsModal]);
 
   const approveProvision = async (provision: Provision) => {
       try {
