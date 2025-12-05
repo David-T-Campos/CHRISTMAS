@@ -309,8 +309,8 @@ const ExpandedCameraView: React.FC<{
             {cam.id}
           </span>
           {cam.dataConnStatus !== 'connected' && (
-            <span className="text-yellow-400 text-xs font-mono animate-pulse">
-              (CTRL: {cam.dataConnStatus})
+            <span className={`text-xs font-mono animate-pulse ${cam.dataConnStatus === 'reconnecting' ? 'text-yellow-400' : 'text-red-500'}`}>
+              (CTRL: {cam.dataConnStatus.toUpperCase()})
             </span>
           )}
         </div>
@@ -361,17 +361,23 @@ const ExpandedCameraView: React.FC<{
                     type="text" 
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="SEND ORDER TO SCOUT..."
-                    className="w-full bg-black/50 border border-amber-500/30 text-amber-100 rounded-lg pl-10 pr-4 py-3 text-sm focus:outline-none focus:border-amber-400 focus:bg-black/80 font-mono tracking-widest uppercase transition-all"
+                    placeholder={cam.dataConnStatus === 'connected' ? "SEND ORDER TO SCOUT..." : "CONNECTING TO SCOUT..."}
+                    className="w-full bg-black/50 border border-amber-500/30 text-amber-100 rounded-lg pl-10 pr-4 py-3 text-sm focus:outline-none focus:border-amber-400 focus:bg-black/80 font-mono tracking-widest uppercase transition-all disabled:opacity-50"
+                    disabled={cam.dataConnStatus === 'reconnecting'}
                 />
                 <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-500/50 w-4 h-4 group-focus-within:text-amber-400" />
             </div>
             <button 
                 type="submit"
-                disabled={!message.trim() || cam.dataConnStatus !== 'connected'}
-                className="bg-amber-700 hover:bg-amber-600 disabled:bg-gray-800 disabled:text-gray-500 text-white p-3 rounded-lg border border-amber-500/30 transition-colors shadow-lg shadow-amber-900/20"
+                disabled={!message.trim() || cam.dataConnStatus === 'reconnecting'}
+                className={`p-3 rounded-lg border transition-colors shadow-lg flex items-center justify-center min-w-[50px]
+                    ${!message.trim() || cam.dataConnStatus === 'reconnecting'
+                        ? 'bg-gray-800 text-gray-500 border-gray-700 cursor-not-allowed' 
+                        : 'bg-amber-700 hover:bg-amber-600 text-white border-amber-500/30 shadow-amber-900/20'
+                    }
+                `}
             >
-                <Send className="w-4 h-4" />
+                {cam.dataConnStatus === 'reconnecting' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             </button>
         </form>
         
@@ -1040,14 +1046,20 @@ const CameraMonitor: React.FC = () => {
   // SEND TEXT MESSAGE COMMAND
   const sendTextMessage = useCallback(async (id: string, text: string) => {
       const peerId = `cam-${id}`;
+      // FORCE RECONNECT if disconnected
+      // We rely on ensureDataConnection logic
       const conn = await ensureDataConnection(peerId);
-      
+
       if (conn && conn.open) {
           try {
               conn.send({ type: 'MESSAGE', text });
           } catch(e) {
+               console.error("Send failed", e);
                updateCameraDataConnStatus(id, 'disconnected');
           }
+      } else {
+           console.error("No connection available to send message");
+           updateCameraDataConnStatus(id, 'disconnected');
       }
   }, [ensureDataConnection, updateCameraDataConnStatus]);
 
