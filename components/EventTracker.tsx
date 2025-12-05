@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EnergyLevel, EventItem } from '../types';
-import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, X, KeyRound, Globe, FileText, Check, AlertCircle } from 'lucide-react';
+import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, X, KeyRound, Globe, FileText, Check, AlertCircle, ArrowRight, History } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { db } from '../services/firebase';
 import { collection, doc, onSnapshot, query, orderBy, writeBatch, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, getDocs, where } from 'firebase/firestore';
@@ -20,6 +20,208 @@ interface Provision {
   events: EventItem[];
   timestamp: any;
 }
+
+// Helper: Word Diff Component
+const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, newText }) => {
+    // Tokenize by spaces
+    const oldWords = oldText.split(/\s+/);
+    const newWords = newText.split(/\s+/);
+
+    // Calculate Deletions (Words in Old that are NOT in New)
+    // We use a temp copy of newWords to handle duplicate words correctly
+    const newWordsTemp = [...newWords];
+    const deletionsIndices = new Set<number>();
+    
+    oldWords.forEach((word, index) => {
+        const foundIndex = newWordsTemp.indexOf(word);
+        if (foundIndex === -1) {
+            deletionsIndices.add(index);
+        } else {
+            // Remove found word so duplicates don't get matched multiple times
+            newWordsTemp.splice(foundIndex, 1); 
+        }
+    });
+
+    // Calculate Additions (Words in New that are NOT in Old)
+    const oldWordsTemp = [...oldWords];
+    const additionsIndices = new Set<number>();
+    
+    newWords.forEach((word, index) => {
+        const foundIndex = oldWordsTemp.indexOf(word);
+        if (foundIndex === -1) {
+            additionsIndices.add(index);
+        } else {
+            oldWordsTemp.splice(foundIndex, 1);
+        }
+    });
+
+    return (
+        <div className="flex flex-col items-start gap-2 bg-black/40 p-2 rounded-lg border border-white/5 w-full">
+            {/* WAS LINE */}
+            <div className="flex flex-wrap gap-1.5 items-center w-full">
+                <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider mr-2 select-none">WAS:</span>
+                {oldWords.map((word, i) => {
+                    const isDeleted = deletionsIndices.has(i);
+                    return (
+                        <span key={`old-${i}`} className={`text-sm ${isDeleted 
+                            ? "text-red-300 bg-red-900/40 line-through px-1 rounded border border-red-500/20" 
+                            : "text-gray-400"
+                        }`}>
+                            {word}
+                        </span>
+                    );
+                })}
+            </div>
+
+            {/* NOW LINE */}
+            <div className="flex flex-wrap gap-1.5 items-center w-full border-t border-white/5 pt-2">
+                <span className="text-[10px] text-yellow-500 font-bold uppercase tracking-wider mr-2 select-none">NOW:</span>
+                {newWords.map((word, i) => {
+                    const isAdded = additionsIndices.has(i);
+                    return (
+                        <span key={`new-${i}`} className={`text-sm font-medium ${isAdded 
+                            ? "text-yellow-200 bg-yellow-600/30 px-1 rounded border border-yellow-500/30" 
+                            : "text-white"
+                        }`}>
+                            {word}
+                        </span>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
+// Helper: Diff View Component
+const ProvisionDiffView: React.FC<{ 
+    currentEvents: EventItem[], 
+    proposedEvents: EventItem[],
+    onEdit: (index: number, field: keyof EventItem, value: string) => void,
+    onDelete: (index: number) => void,
+    onAdd: () => void
+}> = ({ currentEvents, proposedEvents, onEdit, onDelete, onAdd }) => {
+    const { t } = useLanguage();
+
+    // 1. Identify Removed Events (In Current but not in Proposed)
+    const proposedIds = new Set(proposedEvents.map(e => e.id));
+    const removedEvents = currentEvents.filter(e => !proposedIds.has(e.id));
+
+    // 2. Identify Added & Modified (In Proposed)
+    const renderRow = (evt: EventItem, index: number) => {
+        const original = currentEvents.find(e => e.id === evt.id);
+        
+        // Status Determination
+        let status: 'new' | 'modified' | 'unchanged' = 'unchanged';
+        
+        if (!original) {
+            status = 'new';
+        } else {
+            // Trim strings to ignore "useless spaces" changes
+            const titleChanged = original.title.trim() !== evt.title.trim();
+            const timeChanged = original.time?.trim() !== evt.time?.trim();
+            
+            if (titleChanged || timeChanged) {
+                status = 'modified';
+            }
+        }
+
+        // Styling based on user preference
+        let borderClass = 'border-white/10';
+        let bgClass = 'bg-black/20';
+
+        if (status === 'new') {
+            borderClass = 'border-red-500/50';
+            bgClass = 'bg-red-900/20';
+        } else if (status === 'modified') {
+            borderClass = 'border-yellow-500/50';
+            bgClass = 'bg-yellow-900/20';
+        }
+
+        return (
+            <div key={evt.id} className={`p-3 rounded-lg border ${borderClass} ${bgClass} mb-2 transition-all flex gap-3 items-start`}>
+                {/* Inputs for Editing */}
+                <div className="flex-1 space-y-2">
+                    <div className="flex items-center gap-3">
+                         {/* Time Input & Diff */}
+                        <div className="flex flex-col min-w-[100px]">
+                            {status === 'modified' && original && original.time?.trim() !== evt.time?.trim() && (
+                                <span className="text-[10px] text-gray-500 line-through mb-1">{original.time}</span>
+                            )}
+                            <input 
+                                value={evt.time}
+                                onChange={(e) => onEdit(index, 'time', e.target.value)}
+                                className={`bg-black/40 text-sm px-2 py-1 rounded font-mono focus:outline-none focus:border-white/30 border border-transparent 
+                                    ${status === 'modified' && original?.time?.trim() !== evt.time?.trim() ? 'text-yellow-300 bg-yellow-500/10 border-yellow-500/30 font-bold' : 'text-green-400'}
+                                `}
+                            />
+                        </div>
+
+                        {/* Title Input & Diff */}
+                        <div className="flex-1">
+                            {status === 'modified' && original && original.title.trim() !== evt.title.trim() ? (
+                                <div className="mb-3">
+                                     <WordDiff oldText={original.title} newText={evt.title} />
+                                </div>
+                            ) : null}
+                            
+                            {/* If modified, this acts as the "Editor". If unchanged, it acts as the display. */}
+                            <input 
+                                value={evt.title}
+                                onChange={(e) => onEdit(index, 'title', e.target.value)}
+                                className={`w-full bg-black/40 text-sm px-2 py-1 rounded focus:outline-none focus:border-white/30 border border-transparent
+                                     ${status === 'new' ? 'text-red-200 font-bold' : 'text-gray-200'}
+                                `}
+                                placeholder="Event Title"
+                            />
+                        </div>
+                    </div>
+                </div>
+
+                {/* Actions */}
+                <button 
+                    onClick={() => onDelete(index)}
+                    className="p-2 text-gray-500 hover:text-red-400 transition-colors"
+                >
+                    <Trash2 className="w-4 h-4" />
+                </button>
+            </div>
+        );
+    };
+
+    return (
+        <div className="space-y-4">
+             {/* Main List (Existing + New) */}
+             <div>
+                {proposedEvents.map((evt, idx) => renderRow(evt, idx))}
+                
+                <button 
+                    onClick={onAdd}
+                    className="w-full py-2 border border-dashed border-white/20 rounded-lg text-xs text-white/40 hover:text-white hover:border-white/40 hover:bg-white/5 transition-all flex items-center justify-center gap-2 mt-2"
+                >
+                    <Plus className="w-3 h-3" /> {t('addEvent')}
+                </button>
+             </div>
+
+             {/* Removed Items Section (Blue) */}
+             {removedEvents.length > 0 && (
+                 <div className="mt-6 border-t border-blue-500/30 pt-4">
+                    <p className="text-xs font-bold text-blue-400 uppercase tracking-widest mb-2 flex items-center gap-2">
+                        <Trash2 className="w-3 h-3" /> Removed Events
+                    </p>
+                    {removedEvents.map(evt => (
+                        <div key={evt.id} className="p-3 rounded-lg border border-blue-500/30 bg-blue-900/10 mb-2 opacity-70 flex items-center justify-between">
+                             <div>
+                                <span className="text-xs text-blue-300 font-mono mr-3 line-through">{evt.time}</span>
+                                <span className="text-sm text-blue-200 line-through">{evt.title}</span>
+                             </div>
+                             <span className="text-[10px] uppercase text-blue-500 font-bold border border-blue-500/30 px-2 py-1 rounded">Deleted</span>
+                        </div>
+                    ))}
+                 </div>
+             )}
+        </div>
+    );
+};
 
 const EventTracker: React.FC = () => {
   const { t, language } = useLanguage();
@@ -164,7 +366,7 @@ const EventTracker: React.FC = () => {
       // 1. Process Translations
       const processedEvents = await Promise.all(draftEvents.map(async (draftEvt) => {
         const originalEvt = events.find(e => e.id === draftEvt.id);
-        const needsTranslation = !originalEvt || originalEvt.title !== draftEvt.title;
+        const needsTranslation = !originalEvt || originalEvt.title.trim() !== draftEvt.title.trim();
         
         if (needsTranslation && draftEvt.title) {
            const translated = await translateToPortuguese(draftEvt.title);
@@ -176,10 +378,16 @@ const EventTracker: React.FC = () => {
       if (isDirectWrite) {
           // DIRECT OVERRIDE MODE: Write directly to events collection
           const batch = writeBatch(db);
+          
+          // ROBUSTNESS FIX: Fetch current DB state to ensure we delete everything
+          // relying on 'events' state variable can be risky if sync is slow
+          const currentDocsSnapshot = await getDocs(collection(db, 'events'));
+          
           // Delete existing
-          events.forEach(evt => {
-              batch.delete(doc(db, 'events', evt.id));
+          currentDocsSnapshot.forEach(doc => {
+              batch.delete(doc.ref);
           });
+          
           // Create new
           processedEvents.forEach((evt, index) => {
               const newDocRef = doc(collection(db, 'events'));
@@ -206,7 +414,7 @@ const EventTracker: React.FC = () => {
       setIsDirectWrite(false);
     } catch (e) {
       console.error("Submission failed", e);
-      alert("Failed to submit request.");
+      alert("Failed to submit request. Check connection.");
     } finally {
       setIsSaving(false);
     }
@@ -289,6 +497,24 @@ const EventTracker: React.FC = () => {
       newData[index] = { ...newData[index], [field]: value };
       setEditingProvisionData(newData);
   };
+  
+  const handleDeleteProvisionEvent = (index: number) => {
+      if (!editingProvisionData) return;
+      const newData = editingProvisionData.filter((_, i) => i !== index);
+      setEditingProvisionData(newData);
+  };
+
+  const handleAddProvisionEvent = () => {
+      if (!editingProvisionData) return;
+      const maxOrder = editingProvisionData.length > 0 ? Math.max(...editingProvisionData.map(e => e.order || 0)) : -1;
+      const newEvent: EventItem = {
+          id: `temp-prov-${Date.now()}`,
+          title: 'New Event',
+          time: 'TBD',
+          order: maxOrder + 1
+      };
+      setEditingProvisionData([...editingProvisionData, newEvent]);
+  };
 
   const approveProvision = async (provisionId: string) => {
       // Use editingProvisionData if available for this ID, otherwise use the original provision
@@ -299,17 +525,30 @@ const EventTracker: React.FC = () => {
       const eventsToSave = (expandedProvisionId === provisionId && editingProvisionData) 
           ? editingProvisionData 
           : provision.events;
+      
+      // Auto-translate any new/edited items before saving
+      const finalEvents = await Promise.all(eventsToSave.map(async (evt) => {
+           // Simple check: if translation missing or looks same as English (and English isn't trivial), re-translate
+           // For robustness, if it was edited in the diff view, we might need to re-translate
+           if (!evt.titlePt || evt.titlePt === evt.title) {
+               return { ...evt, titlePt: await translateToPortuguese(evt.title) };
+           }
+           return evt;
+      }));
 
       try {
         const batch = writeBatch(db);
         
+        // ROBUSTNESS FIX: Fetch fresh snapshot to ensure complete deletion
+        const currentDocsSnapshot = await getDocs(collection(db, 'events'));
+        
         // 1. Delete all existing events
-        events.forEach(evt => {
-            batch.delete(doc(db, 'events', evt.id));
+        currentDocsSnapshot.forEach(doc => {
+            batch.delete(doc.ref);
         });
 
         // 2. Create new events
-        eventsToSave.forEach((evt, index) => {
+        finalEvents.forEach((evt, index) => {
             const newDocRef = doc(collection(db, 'events')); // Generate new IDs
             batch.set(newDocRef, {
                 title: evt.title,
@@ -638,22 +877,16 @@ const EventTracker: React.FC = () => {
 
                               {expandedProvisionId === prov.id && (
                                   <div className="p-4 bg-black/40 border-t border-white/10">
-                                      <div className="space-y-3 mb-4">
-                                          {/* Render Inputs if editing, otherwise text (though we default to editing inputs here for flexibility) */}
-                                          {editingProvisionData?.map((evt, idx) => (
-                                              <div key={idx} className="flex gap-2 items-center">
-                                                  <input 
-                                                    value={evt.time}
-                                                    onChange={(e) => handleEditProvisionEvent(idx, 'time', e.target.value)}
-                                                    className="bg-black/50 text-green-400 w-20 text-sm border border-white/10 rounded px-2 py-1 font-mono focus:border-green-500 focus:outline-none"
-                                                  />
-                                                  <input 
-                                                    value={evt.title}
-                                                    onChange={(e) => handleEditProvisionEvent(idx, 'title', e.target.value)}
-                                                    className="bg-black/50 text-gray-300 flex-1 text-sm border border-white/10 rounded px-2 py-1 focus:border-green-500 focus:outline-none"
-                                                  />
-                                              </div>
-                                          ))}
+                                      
+                                      {/* DIFF VIEW */}
+                                      <div className="mb-6">
+                                        <ProvisionDiffView 
+                                            currentEvents={events} 
+                                            proposedEvents={editingProvisionData || prov.events}
+                                            onEdit={handleEditProvisionEvent}
+                                            onDelete={handleDeleteProvisionEvent}
+                                            onAdd={handleAddProvisionEvent}
+                                        />
                                       </div>
                                       
                                       <div className="flex gap-2">

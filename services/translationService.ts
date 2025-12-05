@@ -5,10 +5,11 @@ const API_KEY = process.env.API_KEY || '';
 export const translateToPortuguese = async (text: string): Promise<string> => {
   if (!text || !text.trim()) return '';
   
-  // If no API key is available (dev mode), return mock or original
+  // If no API key is available, return original text without modification
+  // Do NOT append (PT) as it breaks the UI experience
   if (!API_KEY) {
     console.warn("No API Key found for translation");
-    return text + " (PT)"; 
+    return text; 
   }
 
   try {
@@ -16,7 +17,15 @@ export const translateToPortuguese = async (text: string): Promise<string> => {
     
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
-      contents: `Translate the following event title from English to Portuguese (PORTUGAL). Do not put PT next to the translated tet or antyhing like that. Keep it concise and suitable for a formal event schedule. Return ONLY the translated text, no quotes or explanations.\n\nText: "${text}"`,
+      contents: `You are a professional translator for a formal event schedule. 
+      Translate the following event title from English to European Portuguese.
+      
+      Rules:
+      1. Return ONLY the translated text.
+      2. Do NOT add explanations, quotes, or language tags like (PT).
+      3. If the text is a name or specific term that shouldn't change, keep it.
+      
+      Text to translate: "${text}"`,
     });
 
     const translatedText = response.text?.trim();
