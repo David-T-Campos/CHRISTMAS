@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff } from 'lucide-react';
+import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders } from 'lucide-react';
 import { Peer, MediaConnection, DataConnection } from 'peerjs';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -13,6 +13,7 @@ interface ConnectedCamera {
   peerId: string;
   stream: MediaStream;
   isMuted: boolean;
+  volume: number; // Added for Audio Boost
   mediaConn: MediaConnection;
   dataConnStatus: 'connected' | 'reconnecting' | 'disconnected';
 }
@@ -167,8 +168,8 @@ const CameraGridItem: React.FC<{
           
           // --- AUDIO CONFIGURATION: UNCOMPRESSED ---
           // Removed DynamicsCompressorNode to ensure zero compression.
-          // Set gain to 1.0 (Unity) to prevent digital clipping/distortion of raw signal.
-          gain.gain.value = 1.0; 
+          // Volume controlled by cam.volume
+          gain.gain.value = cam.volume; 
 
           source.connect(gain);
           gain.connect(ctx.destination);
@@ -197,6 +198,7 @@ const CameraGridItem: React.FC<{
     };
   }, [cam.stream]);
 
+  // Update Mute State
   useEffect(() => {
     if (audioCtxRef.current) {
       if (cam.isMuted) {
@@ -206,6 +208,18 @@ const CameraGridItem: React.FC<{
       }
     }
   }, [cam.isMuted]);
+
+  // Update Volume State (Audio Boost)
+  useEffect(() => {
+      if (gainNodeRef.current) {
+          // Smooth transition for volume changes
+          try {
+             gainNodeRef.current.gain.setTargetAtTime(cam.volume, audioCtxRef.current?.currentTime || 0, 0.1);
+          } catch(e) {
+             gainNodeRef.current.gain.value = cam.volume;
+          }
+      }
+  }, [cam.volume]);
 
   return (
     <div className="relative group overflow-hidden bg-black rounded-lg border-2 border-amber-900/50 hover:border-amber-500/50 shadow-lg transition-all duration-300 w-full h-full">
@@ -261,7 +275,11 @@ const ExpandedCameraView: React.FC<{
   onClose: () => void;
   onToggleMute: () => void;
   onFlip: () => void;
-}> = ({ cam, onClose, onToggleMute, onFlip }) => {
+  onUpdateVolume: (val: number) => void;
+  onSendMessage: (text: string) => void;
+}> = ({ cam, onClose, onToggleMute, onFlip, onUpdateVolume, onSendMessage }) => {
+  const [message, setMessage] = useState('');
+
   useEffect(() => {
     document.body.style.overflow = 'hidden';
     return () => {
@@ -269,13 +287,26 @@ const ExpandedCameraView: React.FC<{
     };
   }, []);
 
+  const handleSend = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (message.trim()) {
+      onSendMessage(message.trim());
+      setMessage('');
+    }
+  };
+
   return createPortal(
     <div className="fixed inset-0 z-[9999] bg-black flex flex-col items-center justify-center animate-fade-in w-screen h-screen">
+      
+      {/* Top Header */}
       <div className="absolute top-0 left-0 right-0 z-10 p-4 flex items-center justify-between bg-gradient-to-b from-black/90 to-transparent">
         <div className="flex items-center gap-3">
           <div className="w-3 h-3 bg-red-600 rounded-full animate-pulse shadow-[0_0_10px_red]"></div>
-          <span className="text-amber-500 font-mono tracking-[0.2em] font-bold text-lg">
+          <span className="text-amber-500 font-mono tracking-[0.2em] font-bold text-lg hidden md:block">
             SECURE CHANNEL // {cam.id}
+          </span>
+           <span className="text-amber-500 font-mono tracking-[0.2em] font-bold text-sm md:hidden">
+            {cam.id}
           </span>
           {cam.dataConnStatus !== 'connected' && (
             <span className="text-yellow-400 text-xs font-mono animate-pulse">
@@ -284,25 +315,25 @@ const ExpandedCameraView: React.FC<{
           )}
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 md:gap-4">
           <button
             onClick={onFlip}
-            className="bg-white/10 hover:bg-white/20 text-white p-2 rounded-full border border-white/20 transition-all flex items-center gap-2 px-4"
+            className="bg-white/10 hover:bg-white/20 text-white p-2 rounded-full border border-white/20 transition-all flex items-center gap-2 md:px-4"
           >
             <RotateCcw className="w-5 h-5" />
-            <span className="text-xs font-bold uppercase hidden sm:block">FLIP</span>
+            <span className="text-xs font-bold uppercase hidden md:block">FLIP</span>
           </button>
 
           <button
             onClick={onToggleMute}
-            className={`flex items-center gap-2 px-4 py-2 rounded-full border backdrop-blur-md transition-all
+            className={`flex items-center gap-2 px-3 md:px-4 py-2 rounded-full border backdrop-blur-md transition-all
               ${cam.isMuted
                 ? 'bg-red-900/40 border-red-500/50 text-red-300'
                 : 'bg-emerald-900/40 border-emerald-500/50 text-emerald-300'}
             `}
           >
             {cam.isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-            <span className="text-xs font-bold uppercase">{cam.isMuted ? 'MUTED' : 'AUDIO ON'}</span>
+            <span className="text-xs font-bold uppercase hidden md:block">{cam.isMuted ? 'MUTED' : 'AUDIO ON'}</span>
           </button>
 
           <button
@@ -320,8 +351,59 @@ const ExpandedCameraView: React.FC<{
         muted={true}
       />
 
-      <div className="absolute bottom-8 left-0 right-0 text-center pointer-events-none">
-        <p className="text-amber-500/30 font-mono text-xs tracking-[0.5em] uppercase">Confidential Signal</p>
+      {/* Bottom Controls Bar */}
+      <div className="absolute bottom-0 left-0 right-0 p-4 md:p-6 bg-gradient-to-t from-black/95 via-black/80 to-transparent flex flex-col md:flex-row items-end md:items-center justify-between gap-4">
+        
+        {/* Message Input */}
+        <form onSubmit={handleSend} className="w-full md:w-auto flex-1 max-w-lg flex items-center gap-2">
+            <div className="relative flex-1 group">
+                <input 
+                    type="text" 
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder="SEND ORDER TO SCOUT..."
+                    className="w-full bg-black/50 border border-amber-500/30 text-amber-100 rounded-lg pl-10 pr-4 py-3 text-sm focus:outline-none focus:border-amber-400 focus:bg-black/80 font-mono tracking-widest uppercase transition-all"
+                />
+                <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-500/50 w-4 h-4 group-focus-within:text-amber-400" />
+            </div>
+            <button 
+                type="submit"
+                disabled={!message.trim() || cam.dataConnStatus !== 'connected'}
+                className="bg-amber-700 hover:bg-amber-600 disabled:bg-gray-800 disabled:text-gray-500 text-white p-3 rounded-lg border border-amber-500/30 transition-colors shadow-lg shadow-amber-900/20"
+            >
+                <Send className="w-4 h-4" />
+            </button>
+        </form>
+        
+        {/* Audio Boost Controls */}
+        <div className="flex flex-col items-end gap-2 w-full md:w-auto bg-black/40 p-3 rounded-xl border border-white/10 backdrop-blur-sm">
+             <div className="flex items-center gap-2 mb-1 w-full justify-between">
+                <div className="flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-emerald-400" />
+                    <span className="text-[10px] text-emerald-200 font-bold uppercase tracking-widest">Audio Boost</span>
+                </div>
+                <span className="text-xs font-mono text-emerald-400 font-bold">{Math.round(cam.volume * 100)}%</span>
+             </div>
+             
+             <div className="flex items-center gap-3 w-full">
+                 <input 
+                    type="range"
+                    min="0"
+                    max="8" // 800% boost max
+                    step="0.1"
+                    value={cam.volume}
+                    onChange={(e) => onUpdateVolume(parseFloat(e.target.value))}
+                    className="w-full md:w-48 accent-emerald-500 h-2 bg-emerald-900/30 rounded-lg appearance-none cursor-pointer"
+                 />
+                 <button 
+                    onClick={() => onUpdateVolume(4.0)} // Quick boost to 400%
+                    className="text-[10px] bg-emerald-900/50 text-emerald-300 px-2 py-1 rounded border border-emerald-500/30 hover:bg-emerald-800 transition-colors font-bold"
+                 >
+                    BOOST
+                 </button>
+             </div>
+        </div>
+
       </div>
     </div>,
     document.body
@@ -341,6 +423,8 @@ const CameraMonitor: React.FC = () => {
   const localStreamRef = useRef<MediaStream | null>(null);
   const [activeViewers, setActiveViewers] = useState<string[]>([]);
   const [isStealthMode, setIsStealthMode] = useState(false);
+  const [incomingMessage, setIncomingMessage] = useState<string | null>(null); // For Camera to display
+  
   const facingModeRef = useRef<'user' | 'environment'>('environment');
   const activeMediaCallsRef = useRef<Map<string, MediaConnection>>(new Map());
   // FIX 1: Camera also tracks data connections to handle commands
@@ -363,6 +447,7 @@ const CameraMonitor: React.FC = () => {
   const wakeLockRef = useRef<any>(null); // Use any for WakeLockSentinel compatibility
   const wantWakeLockRef = useRef<boolean>(false);
   const stealthTapRef = useRef<{ time: number }>({ time: 0 });
+  const messageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => cleanup();
@@ -384,6 +469,9 @@ const CameraMonitor: React.FC = () => {
     if (wakeLockRef.current) {
       wakeLockRef.current.release().catch(() => {});
       wakeLockRef.current = null;
+    }
+    if (messageTimeoutRef.current) {
+      clearTimeout(messageTimeoutRef.current);
     }
 
     setConnectedCameras([]);
@@ -615,6 +703,9 @@ const CameraMonitor: React.FC = () => {
           if (data?.type === 'SWITCH_CAMERA') {
             switchCamera();
           }
+          if (data?.type === 'MESSAGE' && data.text) {
+              handleIncomingMessage(data.text);
+          }
           if (data?.type === 'PING') {
             // Keepalive received - no action needed, connection is alive
           }
@@ -641,6 +732,21 @@ const CameraMonitor: React.FC = () => {
       setRole('idle');
       alert(t('micAccessDenied'));
     }
+  };
+
+  const handleIncomingMessage = (text: string) => {
+      setIncomingMessage(text);
+      
+      // Auto-clear after 10 seconds
+      if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
+      messageTimeoutRef.current = setTimeout(() => {
+          setIncomingMessage(null);
+      }, 10000);
+      
+      // Optional: Vibrate if supported
+      if (navigator.vibrate) {
+          navigator.vibrate([200, 100, 200]);
+      }
   };
 
   // FIX 2: STABLE CAMERA SWITCH WITH FALLBACK
@@ -793,6 +899,7 @@ const CameraMonitor: React.FC = () => {
             peerId: call.peer,
             stream: remoteStream,
             isMuted: true,
+            volume: 1.0, // Default volume
             mediaConn: call,
             dataConnStatus: activeDataConnsRef.current.get(call.peer)?.open ? 'connected' : 'disconnected'
           }];
@@ -904,6 +1011,12 @@ const CameraMonitor: React.FC = () => {
       c.id === id ? { ...c, isMuted: !c.isMuted } : c
     ));
   };
+  
+  const updateVolume = (id: string, newVolume: number) => {
+     setConnectedCameras(prev => prev.map(c => 
+      c.id === id ? { ...c, volume: newVolume } : c
+    )); 
+  };
 
   // FIX 1: ROBUST FLIP COMMAND WITH AUTO-RECONNECT
   const sendFlipCommand = useCallback(async (id: string) => {
@@ -922,6 +1035,20 @@ const CameraMonitor: React.FC = () => {
     } else {
       alert('Control channel disconnected. Please wait for reconnection or remove and re-add the camera.');
     }
+  }, [ensureDataConnection, updateCameraDataConnStatus]);
+
+  // SEND TEXT MESSAGE COMMAND
+  const sendTextMessage = useCallback(async (id: string, text: string) => {
+      const peerId = `cam-${id}`;
+      const conn = await ensureDataConnection(peerId);
+      
+      if (conn && conn.open) {
+          try {
+              conn.send({ type: 'MESSAGE', text });
+          } catch(e) {
+               updateCameraDataConnStatus(id, 'disconnected');
+          }
+      }
   }, [ensureDataConnection, updateCameraDataConnStatus]);
 
   // --- RENDER ---
@@ -944,6 +1071,27 @@ const CameraMonitor: React.FC = () => {
               className="w-full h-full object-cover"
               muted={true}
             />
+          )}
+
+          {/* INCOMING MESSAGE OVERLAY */}
+          {incomingMessage && (
+              <div className="absolute inset-0 z-50 flex items-center justify-center p-6 bg-red-900/40 animate-pulse-slow">
+                  <div className="bg-black/90 border-2 border-red-500 rounded-2xl p-6 w-full max-w-md shadow-[0_0_50px_rgba(220,38,38,0.5)]">
+                      <div className="flex items-center gap-3 mb-4 border-b border-red-500/30 pb-2">
+                          <AlertCircle className="w-8 h-8 text-red-500 animate-bounce" />
+                          <h3 className="text-xl font-black text-red-500 tracking-widest font-mono">MISSION ORDER</h3>
+                      </div>
+                      <p className="text-3xl font-bold text-white text-center uppercase tracking-wider font-cinzel leading-tight">
+                          {incomingMessage}
+                      </p>
+                      <button 
+                        onClick={() => setIncomingMessage(null)}
+                        className="w-full mt-6 bg-red-600 hover:bg-red-500 text-white font-bold py-3 rounded-lg uppercase tracking-widest"
+                      >
+                          ACKNOWLEDGE
+                      </button>
+                  </div>
+              </div>
           )}
 
           <div className="absolute inset-4 border-2 border-white/30 rounded-lg pointer-events-none">
@@ -1133,6 +1281,8 @@ const CameraMonitor: React.FC = () => {
             onClose={() => setExpandedCameraId(null)}
             onToggleMute={() => toggleMute(cam.id)}
             onFlip={() => sendFlipCommand(cam.id)}
+            onUpdateVolume={(val) => updateVolume(cam.id, val)}
+            onSendMessage={(text) => sendTextMessage(cam.id, text)}
           />
         ) : null;
       })()}
@@ -1140,6 +1290,9 @@ const CameraMonitor: React.FC = () => {
       <style>{`
         .animate-spin-slow {
           animation: spin 8s linear infinite;
+        }
+        .animate-pulse-slow {
+            animation: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
         }
       `}</style>
     </div>
