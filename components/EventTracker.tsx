@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { EnergyLevel, EventItem } from '../types';
 import { Calendar, Activity, ChevronRight, ChevronLeft, Zap, Edit2, Save, Trash2, Plus, Loader2, Lock, X, KeyRound, Globe, FileText, Check, AlertCircle, ArrowRight, History } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -23,12 +23,8 @@ interface Provision {
 
 // Helper: Word Diff Component
 const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, newText }) => {
-    // Tokenize by spaces
     const oldWords = oldText.split(/\s+/);
     const newWords = newText.split(/\s+/);
-
-    // Calculate Deletions (Words in Old that are NOT in New)
-    // We use a temp copy of newWords to handle duplicate words correctly
     const newWordsTemp = [...newWords];
     const deletionsIndices = new Set<number>();
     
@@ -37,12 +33,10 @@ const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, new
         if (foundIndex === -1) {
             deletionsIndices.add(index);
         } else {
-            // Remove found word so duplicates don't get matched multiple times
             newWordsTemp.splice(foundIndex, 1); 
         }
     });
 
-    // Calculate Additions (Words in New that are NOT in Old)
     const oldWordsTemp = [...oldWords];
     const additionsIndices = new Set<number>();
     
@@ -57,7 +51,6 @@ const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, new
 
     return (
         <div className="flex flex-col items-start gap-2 bg-black/40 p-2 rounded-lg border border-white/5 w-full">
-            {/* WAS LINE */}
             <div className="flex flex-wrap gap-1.5 items-center w-full">
                 <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider mr-2 select-none">WAS:</span>
                 {oldWords.map((word, i) => {
@@ -72,8 +65,6 @@ const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, new
                     );
                 })}
             </div>
-
-            {/* NOW LINE */}
             <div className="flex flex-wrap gap-1.5 items-center w-full border-t border-white/5 pt-2">
                 <span className="text-[10px] text-yellow-500 font-bold uppercase tracking-wider mr-2 select-none">NOW:</span>
                 {newWords.map((word, i) => {
@@ -92,7 +83,6 @@ const WordDiff: React.FC<{ oldText: string, newText: string }> = ({ oldText, new
     );
 };
 
-// Helper: Diff View Component
 const ProvisionDiffView: React.FC<{ 
     currentEvents: EventItem[], 
     proposedEvents: EventItem[],
@@ -101,34 +91,25 @@ const ProvisionDiffView: React.FC<{
     onAdd: () => void
 }> = ({ currentEvents, proposedEvents, onEdit, onDelete, onAdd }) => {
     const { t } = useLanguage();
-
-    // 1. Identify Removed Events (In Current but not in Proposed)
     const proposedIds = new Set(proposedEvents.map(e => e.id));
     const removedEvents = currentEvents.filter(e => !proposedIds.has(e.id));
 
-    // 2. Identify Added & Modified (In Proposed)
     const renderRow = (evt: EventItem, index: number) => {
         const original = currentEvents.find(e => e.id === evt.id);
-        
-        // Status Determination
         let status: 'new' | 'modified' | 'unchanged' = 'unchanged';
         
         if (!original) {
             status = 'new';
         } else {
-            // Trim strings to ignore "useless spaces" changes
             const titleChanged = original.title.trim() !== evt.title.trim();
             const timeChanged = original.time?.trim() !== evt.time?.trim();
-            
             if (titleChanged || timeChanged) {
                 status = 'modified';
             }
         }
 
-        // Styling based on user preference
         let borderClass = 'border-white/10';
         let bgClass = 'bg-black/20';
-
         if (status === 'new') {
             borderClass = 'border-red-500/50';
             bgClass = 'bg-red-900/20';
@@ -139,10 +120,8 @@ const ProvisionDiffView: React.FC<{
 
         return (
             <div key={evt.id} className={`p-3 rounded-lg border ${borderClass} ${bgClass} mb-2 transition-all flex gap-3 items-start`}>
-                {/* Inputs for Editing */}
                 <div className="flex-1 space-y-2">
                     <div className="flex items-center gap-3">
-                         {/* Time Input & Diff */}
                         <div className="flex flex-col min-w-[100px]">
                             {status === 'modified' && original && original.time?.trim() !== evt.time?.trim() && (
                                 <span className="text-[10px] text-gray-500 line-through mb-1">{original.time}</span>
@@ -155,16 +134,12 @@ const ProvisionDiffView: React.FC<{
                                 `}
                             />
                         </div>
-
-                        {/* Title Input & Diff */}
                         <div className="flex-1">
                             {status === 'modified' && original && original.title.trim() !== evt.title.trim() ? (
                                 <div className="mb-3">
                                      <WordDiff oldText={original.title} newText={evt.title} />
                                 </div>
                             ) : null}
-                            
-                            {/* If modified, this acts as the "Editor". If unchanged, it acts as the display. */}
                             <input 
                                 value={evt.title}
                                 onChange={(e) => onEdit(index, 'title', e.target.value)}
@@ -176,8 +151,6 @@ const ProvisionDiffView: React.FC<{
                         </div>
                     </div>
                 </div>
-
-                {/* Actions */}
                 <button 
                     onClick={() => onDelete(index)}
                     className="p-2 text-gray-500 hover:text-red-400 transition-colors"
@@ -190,10 +163,8 @@ const ProvisionDiffView: React.FC<{
 
     return (
         <div className="space-y-4">
-             {/* Main List (Existing + New) */}
              <div>
                 {proposedEvents.map((evt, idx) => renderRow(evt, idx))}
-                
                 <button 
                     onClick={onAdd}
                     className="w-full py-2 border border-dashed border-white/20 rounded-lg text-xs text-white/40 hover:text-white hover:border-white/40 hover:bg-white/5 transition-all flex items-center justify-center gap-2 mt-2"
@@ -201,8 +172,6 @@ const ProvisionDiffView: React.FC<{
                     <Plus className="w-3 h-3" /> {t('addEvent')}
                 </button>
              </div>
-
-             {/* Removed Items Section (Blue) */}
              {removedEvents.length > 0 && (
                  <div className="mt-6 border-t border-blue-500/30 pt-4">
                     <p className="text-xs font-bold text-blue-400 uppercase tracking-widest mb-2 flex items-center gap-2">
@@ -225,42 +194,27 @@ const ProvisionDiffView: React.FC<{
 
 const EventTracker: React.FC = () => {
   const { t, language } = useLanguage();
-  
-  // Data State
   const [events, setEvents] = useState<EventItem[]>([]);
   const [currentEventIndex, setCurrentEventIndex] = useState(0);
   const [energyLevel, setEnergyLevel] = useState<EnergyLevel>(EnergyLevel.CALM);
-  
-  // UI State
   const [isEditing, setIsEditing] = useState(false);
-  const [isDirectWrite, setIsDirectWrite] = useState(false); // New: Direct Override Mode
+  const [isDirectWrite, setIsDirectWrite] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const initializedRef = useRef(false);
-
-  // Edit Mode State (Draft)
   const [draftEvents, setDraftEvents] = useState<EventItem[]>([]);
-
-  // Provisions / Auth State
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showProvisionsModal, setShowProvisionsModal] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false); // New: Auth State
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState(false);
-  
-  // Provisions Data
   const [pendingProvisions, setPendingProvisions] = useState<Provision[]>([]);
   const [expandedProvisionId, setExpandedProvisionId] = useState<string | null>(null);
-  
-  // Inline Editing for Provisions
   const [editingProvisionData, setEditingProvisionData] = useState<EventItem[] | null>(null);
 
-  // --- Firestore Subscriptions ---
   useEffect(() => {
-    // 1. Subscribe to Events Collection (Ordered)
     const q = query(collection(db, "events"), orderBy("order"));
     const unsubEvents = onSnapshot(q, (snapshot) => {
-      // Only seed if empty AND it's the very first load.
       if (snapshot.empty && !initializedRef.current) {
         seedDatabase();
       } else {
@@ -271,7 +225,6 @@ const EventTracker: React.FC = () => {
       initializedRef.current = true;
     });
 
-    // 2. Subscribe to Global State (Current Index & Energy)
     const globalRef = doc(db, "state", "global");
     const unsubState = onSnapshot(globalRef, (docSnap) => {
       if (docSnap.exists()) {
@@ -279,7 +232,6 @@ const EventTracker: React.FC = () => {
         if (data.currentEventIndex !== undefined) setCurrentEventIndex(data.currentEventIndex);
         if (data.energyLevel) setEnergyLevel(data.energyLevel as EnergyLevel);
       } else {
-        // Initialize state doc if missing
         setDoc(globalRef, { currentEventIndex: 0, energyLevel: EnergyLevel.CALM });
       }
     });
@@ -317,8 +269,6 @@ const EventTracker: React.FC = () => {
     }
   };
 
-  // --- Handlers ---
-
   const handleNextEvent = () => {
     if (currentEventIndex < events.length - 1) {
       updateGlobalState({ currentEventIndex: currentEventIndex + 1 });
@@ -335,8 +285,6 @@ const EventTracker: React.FC = () => {
     updateGlobalState({ energyLevel: level });
   };
 
-  // --- Draft Mode Handlers ---
-
   const handleUpdateDraftField = (id: string, field: keyof EventItem, value: string) => {
     setDraftEvents(prev => prev.map(evt => 
       evt.id === id ? { ...evt, [field]: value } : evt
@@ -346,7 +294,7 @@ const EventTracker: React.FC = () => {
   const handleAddDraftEvent = () => {
     const maxOrder = draftEvents.length > 0 ? Math.max(...draftEvents.map(e => e.order || 0)) : -1;
     const newEvent: EventItem = {
-      id: `temp-${Date.now()}`, // Temporary ID
+      id: `temp-${Date.now()}`,
       title: t('newEvent'),
       time: '12:00 PM',
       order: maxOrder + 1
@@ -358,12 +306,9 @@ const EventTracker: React.FC = () => {
     setDraftEvents(prev => prev.filter(evt => evt.id !== id));
   };
 
-  // --- Submit Provision Logic ---
-
   const submitProvision = async () => {
     setIsSaving(true);
     try {
-      // 1. Process Translations
       const processedEvents = await Promise.all(draftEvents.map(async (draftEvt) => {
         const originalEvt = events.find(e => e.id === draftEvt.id);
         const needsTranslation = !originalEvt || originalEvt.title.trim() !== draftEvt.title.trim();
@@ -376,19 +321,11 @@ const EventTracker: React.FC = () => {
       }));
 
       if (isDirectWrite) {
-          // DIRECT OVERRIDE MODE: Write directly to events collection
           const batch = writeBatch(db);
-          
-          // ROBUSTNESS FIX: Fetch current DB state to ensure we delete everything
-          // relying on 'events' state variable can be risky if sync is slow
           const currentDocsSnapshot = await getDocs(collection(db, 'events'));
-          
-          // Delete existing
           currentDocsSnapshot.forEach(doc => {
               batch.delete(doc.ref);
           });
-          
-          // Create new
           processedEvents.forEach((evt, index) => {
               const newDocRef = doc(collection(db, 'events'));
               batch.set(newDocRef, {
@@ -399,9 +336,7 @@ const EventTracker: React.FC = () => {
               });
           });
           await batch.commit();
-          // alert(t('saveAndApprove'));
       } else {
-          // PROVISION MODE: Submit to Provisions Collection
           await addDoc(collection(db, 'provisions'), {
               type: 'event_tracker',
               events: processedEvents,
@@ -414,7 +349,7 @@ const EventTracker: React.FC = () => {
       setIsDirectWrite(false);
     } catch (e) {
       console.error("Submission failed", e);
-      alert("Failed to submit request. Check connection.");
+      alert("Failed to submit request.");
     } finally {
       setIsSaving(false);
     }
@@ -422,17 +357,13 @@ const EventTracker: React.FC = () => {
 
   const handleEditClick = () => {
     if (isEditing) {
-      // User is clicking SAVE -> Submit Provision
       submitProvision();
     } else {
-      // User is clicking EDIT -> Enter Edit Mode Directly
       setDraftEvents([...events]);
       setIsEditing(true);
-      setIsDirectWrite(false); // Default to request mode from main screen
+      setIsDirectWrite(false);
     }
   };
-
-  // --- Provisions Management ---
 
   const handleProvisionsClick = () => {
       if (isAuthenticated) {
@@ -455,38 +386,29 @@ const EventTracker: React.FC = () => {
     }
   };
 
-  // Fetch provisions when modal is open
   useEffect(() => {
     if (!showProvisionsModal) return;
-
     const q = query(collection(db, 'provisions'), where('type', '==', 'event_tracker'));
-    
     const unsubscribe = onSnapshot(q, (snapshot) => {
         const provs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Provision));
-        
-        // Client-side Sort: Descending by timestamp
         provs.sort((a, b) => {
             const tA = a.timestamp?.seconds || Date.now() / 1000;
             const tB = b.timestamp?.seconds || Date.now() / 1000;
             return tB - tA;
         });
-        
         setPendingProvisions(provs);
     }, (error) => {
         console.error("Error fetching provisions:", error);
     });
-
     return () => unsubscribe();
   }, [showProvisionsModal]);
 
-  // Handle expanding a provision to edit it
   const handleExpandProvision = (prov: Provision) => {
       if (expandedProvisionId === prov.id) {
           setExpandedProvisionId(null);
           setEditingProvisionData(null);
       } else {
           setExpandedProvisionId(prov.id);
-          // Clone the events for editing
           setEditingProvisionData(prov.events.map(e => ({...e})));
       }
   };
@@ -517,8 +439,6 @@ const EventTracker: React.FC = () => {
   };
 
   const approveProvision = async (provisionId: string) => {
-      // Use editingProvisionData if available for this ID, otherwise use the original provision
-      // But we need the provision object to know the ID
       const provision = pendingProvisions.find(p => p.id === provisionId);
       if (!provision) return;
 
@@ -526,10 +446,7 @@ const EventTracker: React.FC = () => {
           ? editingProvisionData 
           : provision.events;
       
-      // Auto-translate any new/edited items before saving
       const finalEvents = await Promise.all(eventsToSave.map(async (evt) => {
-           // Simple check: if translation missing or looks same as English (and English isn't trivial), re-translate
-           // For robustness, if it was edited in the diff view, we might need to re-translate
            if (!evt.titlePt || evt.titlePt === evt.title) {
                return { ...evt, titlePt: await translateToPortuguese(evt.title) };
            }
@@ -538,18 +455,12 @@ const EventTracker: React.FC = () => {
 
       try {
         const batch = writeBatch(db);
-        
-        // ROBUSTNESS FIX: Fetch fresh snapshot to ensure complete deletion
         const currentDocsSnapshot = await getDocs(collection(db, 'events'));
-        
-        // 1. Delete all existing events
         currentDocsSnapshot.forEach(doc => {
             batch.delete(doc.ref);
         });
-
-        // 2. Create new events
         finalEvents.forEach((evt, index) => {
-            const newDocRef = doc(collection(db, 'events')); // Generate new IDs
+            const newDocRef = doc(collection(db, 'events'));
             batch.set(newDocRef, {
                 title: evt.title,
                 titlePt: evt.titlePt || evt.title,
@@ -557,10 +468,7 @@ const EventTracker: React.FC = () => {
                 order: index
             });
         });
-
-        // 3. Delete Provision
         batch.delete(doc(db, 'provisions', provisionId));
-
         await batch.commit();
         setExpandedProvisionId(null);
         setEditingProvisionData(null);
@@ -582,7 +490,6 @@ const EventTracker: React.FC = () => {
       }
   };
 
-  // Direct Add/Edit from Orchestrator Modal
   const handleDirectOverride = () => {
       setShowProvisionsModal(false);
       setDraftEvents([...events]);
@@ -590,7 +497,14 @@ const EventTracker: React.FC = () => {
       setIsDirectWrite(true);
   };
 
-  // --- Render ---
+  const areEventsEqual = (a: EventItem[], b: EventItem[]) => {
+    if (a.length !== b.length) return false;
+    return a.every((evt, i) => 
+      evt.title === b[i].title && 
+      evt.time === b[i].time && 
+      evt.order === b[i].order
+    );
+  };
 
   const currentEvent = events[currentEventIndex] || events[0];
   const nextEvent = events[currentEventIndex + 1];
@@ -623,8 +537,6 @@ const EventTracker: React.FC = () => {
 
   return (
     <div className="bg-gradient-to-br from-green-950/80 to-green-900/80 backdrop-blur-xl border border-green-300/30 rounded-3xl p-6 shadow-2xl flex flex-col h-full relative overflow-hidden transition-all">
-      
-      {/* Header - Fixed Height */}
       <div className="flex items-center justify-between gap-3 mb-6 border-b border-green-200/20 pb-4 shrink-0">
         <div className="flex items-center gap-3">
             <div className="bg-green-600/20 p-2 rounded-full border border-green-500/50">
@@ -656,8 +568,6 @@ const EventTracker: React.FC = () => {
             )}
         </button>
       </div>
-
-      {/* Main Content Area - Flexible with min-height 0 to allow scrolling */}
       <div className="flex-1 flex flex-col min-h-0 relative">
         {isEditing ? (
           <div className="flex-1 overflow-y-auto pr-2 space-y-3 mb-4 custom-scrollbar relative">
@@ -693,7 +603,6 @@ const EventTracker: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Events Display Wrapper */}
             <div className="shrink flex-col overflow-y-auto custom-scrollbar pl-6 pb-2 basis-auto">
                 <div className="relative pl-4 border-l-2 border-yellow-500/50 transition-all duration-300">
                 <span className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]"></span>
@@ -703,7 +612,6 @@ const EventTracker: React.FC = () => {
                 </h3>
                 <p className="text-green-300/50 font-mono mt-1">{currentEvent?.time}</p>
                 </div>
-
                 {nextEvent ? (
                     <div className="relative pl-4 border-l-2 border-green-800/50 opacity-60 mt-6">
                     <span className="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-green-800"></span>
@@ -719,7 +627,6 @@ const EventTracker: React.FC = () => {
                         <p className="text-sm italic text-green-200/50">End of show</p>
                     </div>
                 )}
-
                 <div className="flex gap-2 mt-6">
                     <button 
                     onClick={handlePrevEvent}
@@ -731,7 +638,6 @@ const EventTracker: React.FC = () => {
                     >
                     <ChevronLeft className="w-4 h-4" /> {t('back')}
                     </button>
-
                     <button 
                     onClick={handleNextEvent}
                     disabled={!nextEvent}
@@ -744,8 +650,6 @@ const EventTracker: React.FC = () => {
                     </button>
                 </div>
             </div>
-
-            {/* Provisions Button - Fills the Negative Space */}
             <button 
                 onClick={handleProvisionsClick}
                 className="flex-grow min-h-[60px] my-3 rounded-xl bg-gradient-to-br from-gray-800 to-black border border-white/10 hover:border-white/30 text-white/60 hover:text-white flex flex-col items-center justify-center gap-1 transition-all group shadow-inner"
@@ -756,16 +660,12 @@ const EventTracker: React.FC = () => {
           </>
         )}
       </div>
-
-      {/* Footer Controls - Vibe Check stays at bottom */}
       <div className="shrink-0 mt-auto">
-        {/* Energy Level Selector - Full Width */}
         <div className="bg-black/20 rounded-xl p-2 border border-white/5 flex flex-col justify-center w-full">
             <div className="flex items-center gap-2 mb-2 justify-center">
                 <Activity className="w-3 h-3 text-green-300" />
                 <h4 className="text-[10px] text-green-100 font-bold uppercase tracking-wider truncate">{t('guestVibe')}</h4>
             </div>
-            
             <div className="grid grid-cols-5 gap-1">
             {Object.values(EnergyLevel).map((level) => (
                 <button
@@ -785,8 +685,6 @@ const EventTracker: React.FC = () => {
             </div>
         </div>
       </div>
-
-      {/* Password Modal */}
       {showAuthModal && (
         <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6 animate-fade-in">
           <div className="w-full max-w-xs bg-gradient-to-br from-gray-900 to-black border border-white/20 rounded-2xl p-6 shadow-2xl relative">
@@ -796,7 +694,6 @@ const EventTracker: React.FC = () => {
             >
               <X className="w-4 h-4" />
             </button>
-            
             <div className="text-center mb-6">
               <div className="w-12 h-12 bg-red-900/30 border border-red-500/30 rounded-full flex items-center justify-center mx-auto mb-3">
                 <Lock className="w-6 h-6 text-red-400" />
@@ -804,7 +701,6 @@ const EventTracker: React.FC = () => {
               <h3 className="text-lg font-bold text-white font-cinzel">{t('orchestratorAccess')}</h3>
               <p className="text-xs text-gray-400 uppercase tracking-wider mt-1">{t('reviewProvisions')}</p>
             </div>
-
             <form onSubmit={verifyPassword} className="space-y-4">
               <div className="relative">
                 <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
@@ -822,7 +718,6 @@ const EventTracker: React.FC = () => {
                   placeholder={t('password')}
                 />
               </div>
-              
               <button 
                 type="submit"
                 className="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-bold py-2 rounded-lg text-sm uppercase tracking-widest shadow-lg shadow-green-900/20 transition-all active:scale-95"
@@ -833,8 +728,6 @@ const EventTracker: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* Provisions List Modal */}
       {showProvisionsModal && (
           <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col p-6 animate-fade-in">
               <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
@@ -852,7 +745,6 @@ const EventTracker: React.FC = () => {
                     </button>
                   </div>
               </div>
-
               <div className="flex-1 overflow-y-auto space-y-4 custom-scrollbar">
                   {pendingProvisions.length === 0 ? (
                       <div className="text-center py-12 text-white/30 italic">{t('noPendingRequests')}</div>
@@ -874,11 +766,8 @@ const EventTracker: React.FC = () => {
                                   </div>
                                   {expandedProvisionId === prov.id ? <X className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                               </button>
-
                               {expandedProvisionId === prov.id && (
                                   <div className="p-4 bg-black/40 border-t border-white/10">
-                                      
-                                      {/* DIFF VIEW */}
                                       <div className="mb-6">
                                         <ProvisionDiffView 
                                             currentEvents={events} 
@@ -888,15 +777,13 @@ const EventTracker: React.FC = () => {
                                             onAdd={handleAddProvisionEvent}
                                         />
                                       </div>
-                                      
                                       <div className="flex gap-2">
                                           <button 
                                             onClick={() => approveProvision(prov.id)}
                                             className="flex-1 bg-green-600 hover:bg-green-500 text-white py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
                                           >
                                               <Check className="w-4 h-4" /> 
-                                              {/* If data matches original, "Approve", else "Save & Approve" */}
-                                              {JSON.stringify(editingProvisionData) === JSON.stringify(prov.events) ? t('approve') : t('saveAndApprove')}
+                                              {areEventsEqual(editingProvisionData || prov.events, prov.events) ? t('approve') : t('saveAndApprove')}
                                           </button>
                                           <button 
                                             onClick={() => rejectProvision(prov.id)}
@@ -913,7 +800,6 @@ const EventTracker: React.FC = () => {
               </div>
           </div>
       )}
-
     </div>
   );
 };

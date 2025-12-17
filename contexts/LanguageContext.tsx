@@ -1,3 +1,4 @@
+
 import React, { createContext, useContext, useState, ReactNode } from 'react';
 
 type Language = 'en' | 'pt';
@@ -79,6 +80,7 @@ const translations: Record<string, Record<Language, string>> = {
   addEvent: { en: "Add Event", pt: "Adicionar Evento" },
   noEvents: { en: "No Events", pt: "Sem Eventos" },
   newEvent: { en: "New Event", pt: "Novo Evento" },
+  endOfShow: { en: "End of Show", pt: "Fim do Espetáculo" },
 
   // Provisions / Orchestrator
   orchestratorProvisions: { en: "Orchestrator Provisions", pt: "Provisões do Orquestrador" },
@@ -90,6 +92,7 @@ const translations: Record<string, Record<Language, string>> = {
   noPendingRequests: { en: "No pending requests.", pt: "Sem pedidos pendentes." },
   scheduleUpdateRequest: { en: "Schedule Update Request", pt: "Pedido de Atualização de Horário" },
   approve: { en: "Approve", pt: "Aprovar" },
+  reject: { en: "Reject", pt: "Rejeitar" },
   decline: { en: "Decline", pt: "Recusar" },
   target: { en: "Target", pt: "Alvo" },
   requested: { en: "Requested", pt: "Pedido" },
@@ -99,6 +102,7 @@ const translations: Record<string, Record<Language, string>> = {
   saveAndApprove: { en: "Save & Approve", pt: "Guardar e Aprovar" },
   cancel: { en: "Cancel", pt: "Cancelar" },
   password: { en: "Password", pt: "Palavra-passe" },
+  exit: { en: "Exit", pt: "Sair" },
 
   // Energy Levels
   Sleepy: { en: "Sleepy", pt: "Sonolento" },
@@ -179,7 +183,24 @@ const translations: Record<string, Record<Language, string>> = {
   connected: { en: "Connected!", pt: "Ligado!" },
   stealthMode: { en: "Stealth Mode", pt: "Modo Furtivo" },
   systemActive: { en: "SYSTEM ACTIVE", pt: "SISTEMA ATIVO" },
-  tapToWake: { en: "Double tap to wake", pt: "Duplo toque para acordar" }
+  tapToWake: { en: "Double tap to wake", pt: "Duplo toque para acordar" },
+
+  // Audience Signals
+  spotterMode: { en: "Spotter Mode", pt: "Modo Observador" },
+  spotterDesc: { en: "For audience members to signal timing.", pt: "Para membros da audiência sinalizarem timing." },
+  controlMode: { en: "Control Mode", pt: "Modo Controlo" },
+  controlDesc: { en: "Monitor incoming timing signals.", pt: "Monitorizar sinais de timing recebidos." },
+  signalControl: { en: "Signal Control", pt: "Controlo de Sinais" },
+  waitingForSignal: { en: "Monitoring Frequency...", pt: "A Monitorizar Frequência..." },
+  incomingSignal: { en: "INCOMING SIGNAL", pt: "SINAL RECEBIDO" },
+  authorizeProgress: { en: "Audience reports readiness for next event sequence.", pt: "Audiência reporta prontidão para o próximo evento." },
+  notifyControl: { en: "NOTIFY CONTROL", pt: "NOTIFICAR CONTROLO" },
+  signalSent: { en: "SIGNAL SENT", pt: "SINAL ENVIADO" },
+  notifyDesc: { en: "Press to signal that the audience is ready for the next event.", pt: "Pressione para sinalizar que a audiência está pronta." },
+  signalAccepted: { en: "SIGNAL ACCEPTED", pt: "SINAL ACEITE" },
+  signalRejected: { en: "SIGNAL REJECTED", pt: "SINAL REJEITADO" },
+  movingToNext: { en: "Moving to next event.", pt: "A avançar para o próximo evento." },
+  holdPosition: { en: "Control declined. Hold position.", pt: "Controlo recusou. Manter posição." }
 };
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);

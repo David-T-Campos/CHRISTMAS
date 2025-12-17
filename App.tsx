@@ -1,3 +1,4 @@
+
 import React, { useState } from 'react';
 import Snowfall from './components/Snowfall';
 import BilingualAnnouncer from './components/BilingualAnnouncer';
@@ -5,6 +6,7 @@ import EventTracker from './components/EventTracker';
 import SantaCountdown from './components/SantaCountdown';
 import HierarchyTerminal from './components/HierarchyTerminal';
 import CameraMonitor from './components/CameraMonitor';
+import AudienceSignals from './components/AudienceSignals';
 import { useLanguage } from './contexts/LanguageContext';
 import { Globe } from 'lucide-react';
 
@@ -69,10 +71,15 @@ const App: React.FC = () => {
                 <SantaCountdown />
               </div>
 
-              {/* NEW Camera Monitor - Spans Full Width Between Top and Bottom Rows */}
+              {/* Camera Monitor - Spans Full Width */}
               <CameraMonitor />
 
-              {/* Hierarchy Terminal (Replaces Emergency Script) */}
+              {/* NEW: Audience Signals */}
+              <div className="md:col-span-2 lg:col-span-3">
+                <AudienceSignals />
+              </div>
+
+              {/* Hierarchy Terminal */}
               <div className="md:col-span-2 lg:col-span-3">
                 <HierarchyTerminal />
               </div>

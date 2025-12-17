@@ -1,22 +1,21 @@
 import { GoogleGenAI } from "@google/genai";
 
-const API_KEY = process.env.API_KEY || '';
-
 export const translateToPortuguese = async (text: string): Promise<string> => {
   if (!text || !text.trim()) return '';
   
-  // If no API key is available, return original text without modification
-  // Do NOT append (PT) as it breaks the UI experience
-  if (!API_KEY) {
+  // The API key must be obtained exclusively from the environment variable process.env.API_KEY.
+  const apiKey = process.env.API_KEY;
+  if (!apiKey) {
     console.warn("No API Key found for translation");
     return text; 
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey: API_KEY });
+    const ai = new GoogleGenAI({ apiKey });
     
+    // For Basic Text Tasks like translation, use 'gemini-3-flash-preview'.
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3-flash-preview',
       contents: `You are a professional translator for a formal event schedule. 
       Translate the following event title from English to European Portuguese.
       
@@ -28,6 +27,7 @@ export const translateToPortuguese = async (text: string): Promise<string> => {
       Text to translate: "${text}"`,
     });
 
+    // Access the .text property directly as per SDK guidelines.
     const translatedText = response.text?.trim();
     return translatedText || text;
   } catch (error) {

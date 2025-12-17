@@ -1,4 +1,6 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
+
+// Fix: Import named functions directly from Firebase modules to support the modular SDK (v9+)
+import { initializeApp, getApp, getApps } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import { getAnalytics } from "firebase/analytics";
 
@@ -12,6 +14,14 @@ const firebaseConfig = {
   measurementId: "G-CH17GNECB8"
 };
 
-export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+// Fix: Use the named functions to initialize or retrieve the Firebase app instance, resolving the property access errors
+export const app = getApps().length > 0
+  ? getApp()
+  : initializeApp(firebaseConfig);
+
 export const db = getFirestore(app);
-export const analytics = getAnalytics(app);
+
+// Fix: Correctly initialize analytics using the named getAnalytics function when running in a browser environment
+export const analytics = (typeof window !== 'undefined')
+  ? getAnalytics(app)
+  : null;
