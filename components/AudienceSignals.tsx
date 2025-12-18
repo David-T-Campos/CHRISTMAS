@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect, useRef } from 'react';
 import { Bell, Radio, Check, X, Eye, Activity, Music, ArrowRight, XCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -264,8 +265,8 @@ const AudienceSignals: React.FC = () => {
           <Activity className="text-red-300 w-6 h-6" />
         </div>
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-wide font-cinzel">Audience Signals</h2>
-          <p className="text-red-200/60 text-xs uppercase tracking-wider">Crowd Coordination System</p>
+          <h2 className="text-2xl font-bold text-white tracking-wide font-cinzel">{t('audienceSignals')}</h2>
+          <p className="text-red-200/60 text-xs uppercase tracking-wider">{t('crowdCoordSystem')}</p>
         </div>
       </div>
 

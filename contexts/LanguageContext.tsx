@@ -186,6 +186,8 @@ const translations: Record<string, Record<Language, string>> = {
   tapToWake: { en: "Double tap to wake", pt: "Duplo toque para acordar" },
 
   // Audience Signals
+  audienceSignals: { en: "Audience Signals", pt: "Sinais da Audiência" },
+  crowdCoordSystem: { en: "Crowd Coordination System", pt: "Sistema de Coordenação de Público" },
   spotterMode: { en: "Spotter Mode", pt: "Modo Observador" },
   spotterDesc: { en: "For audience members to signal timing.", pt: "Para membros da audiência sinalizarem timing." },
   controlMode: { en: "Control Mode", pt: "Modo Controlo" },
@@ -198,6 +200,7 @@ const translations: Record<string, Record<Language, string>> = {
   signalSent: { en: "SIGNAL SENT", pt: "SINAL ENVIADO" },
   notifyDesc: { en: "Press to signal that the audience is ready for the next event.", pt: "Pressione para sinalizar que a audiência está pronta." },
   signalAccepted: { en: "SIGNAL ACCEPTED", pt: "SINAL ACEITE" },
+  signalAcceptedDesc: { en: "Moving to next event.", pt: "A avançar para o próximo evento." },
   signalRejected: { en: "SIGNAL REJECTED", pt: "SINAL REJEITADO" },
   movingToNext: { en: "Moving to next event.", pt: "A avançar para o próximo evento." },
   holdPosition: { en: "Control declined. Hold position.", pt: "Controlo recusou. Manter posição." }
