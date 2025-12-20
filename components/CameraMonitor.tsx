@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders, XCircle, Power } from 'lucide-react';
+import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders, Power } from 'lucide-react';
 import { Peer, MediaConnection, DataConnection } from 'peerjs';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -1089,10 +1089,9 @@ const CameraMonitor: React.FC = () => {
 
   // --- RENDER ---
   return (
-    <div className="bg-gradient-to-br from-amber-900/90 to-amber-800/80 backdrop-blur-xl border border-amber-300/40 rounded-3xl p-6 shadow-2xl col-span-1 md:col-span-2 lg:col-span-3 min-h-[300px] flex flex-col relative overflow-hidden transition-all duration-300">
+    <div className="bg-gradient-to-br from-amber-900/90 to-amber-800/80 backdrop-blur-xl border border-amber-300/40 rounded-3xl p-6 shadow-2xl col-span-1 md:col-span-2 lg:col-span-3 min-h-[400px] flex flex-col relative overflow-hidden transition-all duration-300">
       
       {/* --- FIX: SCOUT ELF CAMERA PORTAL OVERLAY --- */}
-      {/* We use a Portal to ensure the camera UI covers everything and works reliably on Apple devices (stacking context) */}
       {role === 'camera' && createPortal(
         <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-fade-in overflow-hidden">
           <audio ref={silentAudioRef} src={SILENT_MP3} loop playsInline hidden />
@@ -1191,12 +1190,11 @@ const CameraMonitor: React.FC = () => {
       )}
 
       {/* --- NORMAL UI: CARD COMPONENT --- */}
-      {/* By keeping this wrapper always in the grid, we preserve the layout height and prevent scroll position loss when exiting camera mode */}
       <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-[80px] pointer-events-none"></div>
       <div className="absolute bottom-0 left-0 w-64 h-64 bg-yellow-500/10 rounded-full blur-[80px] pointer-events-none"></div>
 
       {/* Header */}
-      <div className="flex items-center justify-between mb-6 border-b border-amber-200/30 pb-4 relative z-10 h-14">
+      <div className="flex items-center justify-between mb-6 border-b border-amber-200/30 pb-4 relative z-10 shrink-0">
         <div className="flex items-center gap-3">
           <div className="bg-amber-600/20 p-2 rounded-full border border-amber-500/50">
             <Eye className="text-amber-300 w-6 h-6" />
@@ -1248,42 +1246,43 @@ const CameraMonitor: React.FC = () => {
         )}
       </div>
 
-      {/* Content */}
-      <div className="flex-1 relative z-10 min-h-[300px]">
+      {/* Content Area */}
+      <div className="flex-1 relative z-10 flex flex-col min-h-0">
         {role === 'camera' && (
-          /* While in camera mode, we show a thematic placeholder in the grid item to keep the page length stable */
           <div className="h-full flex flex-col items-center justify-center gap-4 py-8 animate-fade-in opacity-50">
-             <Radar className="w-16 h-16 text-amber-500/30 animate-spin-slow" />
-             <p className="text-amber-200 font-mono text-xs uppercase tracking-[0.2em] animate-pulse">Scout Elf Operations in Progress</p>
+             <Radar className="w-20 h-20 text-amber-500/30 animate-spin-slow" />
+             <p className="text-amber-200 font-mono text-sm uppercase tracking-[0.2em] animate-pulse">Scout Elf Operations in Progress</p>
           </div>
         )}
 
         {role === 'idle' && (
-          <div className="h-full flex flex-col items-center justify-center gap-8 py-8 animate-fade-in-up">
-            <div className="flex flex-col sm:flex-row gap-6 w-full max-w-2xl px-4">
+          <div className="flex-1 flex items-center justify-center w-full py-4 animate-fade-in-up">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full h-full max-h-[500px]">
               <button
                 onClick={() => startCamera()}
-                className="flex-1 bg-gradient-to-b from-emerald-900/40 to-emerald-950/60 hover:from-emerald-800/60 hover:to-emerald-900/80 border border-emerald-500/30 hover:border-emerald-400/60 rounded-2xl p-8 flex flex-col items-center gap-4 transition-all duration-200 group hover:shadow-[0_0_30px_rgba(16,185,129,0.2)] active:scale-95"
+                className="group relative flex flex-col items-center justify-center gap-6 bg-gradient-to-b from-emerald-950/40 to-black/60 border border-emerald-500/30 hover:border-emerald-400 hover:bg-emerald-900/20 rounded-3xl transition-all duration-300 hover:shadow-[0_0_40px_rgba(16,185,129,0.15)] overflow-hidden p-8"
               >
-                <div className="p-5 rounded-full bg-emerald-500/10 group-hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 group-hover:scale-110 transition-all">
-                  <Aperture className="w-10 h-10" />
+                <div className="absolute inset-0 bg-emerald-500/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                <div className="p-6 rounded-full bg-emerald-500/10 group-hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 group-hover:scale-110 transition-all">
+                  <Aperture className="w-16 h-16" />
                 </div>
                 <div className="text-center">
-                  <span className="text-white font-cinzel font-bold text-xl block mb-1">{t('camera')}</span>
-                  <span className="text-emerald-200/60 text-xs font-lato">{t('cameraDesc')}</span>
+                  <span className="text-white font-cinzel font-black text-2xl block mb-2 tracking-wider">{t('camera')}</span>
+                  <span className="text-emerald-200/50 text-sm font-lato max-w-[200px] block">{t('cameraDesc')}</span>
                 </div>
               </button>
 
               <button
                 onClick={initViewer}
-                className="flex-1 bg-gradient-to-b from-red-900/40 to-red-950/60 hover:from-red-800/60 hover:to-red-900/80 border border-red-500/30 hover:border-red-400/60 rounded-2xl p-8 flex flex-col items-center gap-4 transition-all duration-200 group hover:shadow-[0_0_30px_rgba(239,68,68,0.2)] active:scale-95"
+                className="group relative flex flex-col items-center justify-center gap-6 bg-gradient-to-b from-red-950/40 to-black/60 border border-red-500/30 hover:border-red-400 hover:bg-red-900/20 rounded-3xl transition-all duration-300 hover:shadow-[0_0_40px_rgba(239,68,68,0.15)] overflow-hidden p-8"
               >
-                <div className="p-5 rounded-full bg-red-500/10 group-hover:bg-red-500/20 text-red-400 border border-red-500/30 group-hover:scale-110 transition-all">
-                  <Monitor className="w-10 h-10" />
+                <div className="absolute inset-0 bg-red-500/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                <div className="p-6 rounded-full bg-red-500/10 group-hover:bg-red-500/20 text-red-400 border border-red-500/30 group-hover:scale-110 transition-all">
+                  <Monitor className="w-16 h-16" />
                 </div>
                 <div className="text-center">
-                  <span className="text-white font-cinzel font-bold text-xl block mb-1">{t('viewer')}</span>
-                  <span className="text-red-200/60 text-xs font-lato">{t('viewerDesc')}</span>
+                  <span className="text-white font-cinzel font-black text-2xl block mb-2 tracking-wider">{t('viewer')}</span>
+                  <span className="text-red-200/50 text-sm font-lato max-w-[200px] block">{t('viewerDesc')}</span>
                 </div>
               </button>
             </div>
@@ -1291,21 +1290,21 @@ const CameraMonitor: React.FC = () => {
         )}
 
         {role === 'viewer' && (
-          <div className={`grid gap-4 transition-all duration-300 ${connectedCameras.length <= 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'} h-full content-start`}>
+          <div className={`grid gap-4 transition-all duration-300 ${connectedCameras.length <= 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'} h-full content-start overflow-y-auto custom-scrollbar pr-1`}>
             {connectedCameras.length === 0 ? (
-              <div className="col-span-full py-12 flex flex-col items-center justify-center border-2 border-dashed border-amber-500/20 rounded-2xl bg-black/10 min-h-[300px]">
+              <div className="col-span-full py-16 flex flex-col items-center justify-center border-2 border-dashed border-amber-500/20 rounded-3xl bg-black/10 min-h-[300px]">
                 <div className="relative mb-6">
-                  <Radar className="w-16 h-16 text-amber-500/20 animate-spin-slow" />
+                  <Radar className="w-20 h-20 text-amber-500/20 animate-spin-slow" />
                   <div className="absolute inset-0 flex items-center justify-center">
-                    <Video className="w-6 h-6 text-amber-500/40" />
+                    <Video className="w-8 h-8 text-amber-500/40" />
                   </div>
                 </div>
-                <p className="text-amber-200/60 text-sm font-bold uppercase tracking-wider mb-2">{t('noFeeds')}</p>
+                <p className="text-amber-200/60 text-base font-bold uppercase tracking-[0.2em] mb-2">{t('noFeeds')}</p>
                 <p className="text-amber-200/30 text-xs font-mono">{t('noFeedsDesc')}</p>
               </div>
             ) : (
               connectedCameras.map((cam) => (
-                <div key={cam.id} className={`${connectedCameras.length === 1 ? 'md:col-span-2 max-w-4xl mx-auto w-full aspect-video' : 'aspect-video'} animate-fade-in-up`}>
+                <div key={cam.id} className={`${connectedCameras.length === 1 ? 'md:col-span-2 max-w-5xl mx-auto w-full aspect-video' : 'aspect-video'} animate-fade-in-up`}>
                   <CameraGridItem
                     cam={cam}
                     onExpand={() => setExpandedCameraId(cam.id)}
@@ -1321,7 +1320,6 @@ const CameraMonitor: React.FC = () => {
       </div>
 
       {expandedCameraId && role === 'viewer' && (() => {
-        // Fixed error: changed 'i' to 'c' to match the parameter name in find callback
         const cam = connectedCameras.find(c => c.id === expandedCameraId);
         return cam ? (
           <ExpandedCameraView
