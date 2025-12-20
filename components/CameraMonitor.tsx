@@ -161,38 +161,53 @@ const CameraGridItem: React.FC<{
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
 
+  // Consolidated Audio Lifecycle: Only create context when Unmuted to avoid hitting browser limits
   useEffect(() => {
+    // 1. If muted, cleanup any existing context
+    if (cam.isMuted) {
+      if (audioCtxRef.current) {
+        try {
+            audioCtxRef.current.close();
+        } catch(e) {}
+        audioCtxRef.current = null;
+        gainNodeRef.current = null;
+      }
+      return;
+    }
+
+    // 2. If unmuted, initialize context
     if (!cam.stream) return;
 
-    const initAudio = () => {
+    const initAudio = async () => {
       try {
-        if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-          const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-          const ctx = new AudioContextClass();
-          audioCtxRef.current = ctx;
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        const ctx = new AudioContextClass();
+        audioCtxRef.current = ctx;
 
-          const source = ctx.createMediaStreamSource(cam.stream);
-          const gain = ctx.createGain();
-          
-          // --- AUDIO CONFIGURATION: UNCOMPRESSED ---
-          // Removed DynamicsCompressorNode to ensure zero compression.
-          // Volume controlled by cam.volume
-          gain.gain.value = cam.volume; 
-
-          source.connect(gain);
-          gain.connect(ctx.destination);
-          gainNodeRef.current = gain;
+        // Ensure stream has active tracks
+        const audioTracks = cam.stream.getAudioTracks();
+        if (audioTracks.length === 0) {
+            console.warn("No audio tracks found in stream");
+            return;
         }
 
-        if (audioCtxRef.current) {
-          if (cam.isMuted) {
-            audioCtxRef.current.suspend();
-          } else if (audioCtxRef.current.state === 'suspended') {
-            audioCtxRef.current.resume();
-          }
+        const source = ctx.createMediaStreamSource(cam.stream);
+        const gain = ctx.createGain();
+        
+        // Initial volume set
+        gain.gain.value = cam.volume; 
+
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        gainNodeRef.current = gain;
+        
+        // Ensure running
+        if (ctx.state === 'suspended') {
+            await ctx.resume();
         }
+
       } catch (e) {
-        // Silent fail
+        console.error("Audio Context Init Failed:", e);
       }
     };
 
@@ -200,29 +215,20 @@ const CameraGridItem: React.FC<{
 
     return () => {
       if (audioCtxRef.current) {
-        audioCtxRef.current.close();
+        try {
+            audioCtxRef.current.close();
+        } catch(e) {}
         audioCtxRef.current = null;
       }
     };
-  }, [cam.stream]);
-
-  // Update Mute State
-  useEffect(() => {
-    if (audioCtxRef.current) {
-      if (cam.isMuted) {
-        audioCtxRef.current.suspend();
-      } else {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-    }
-  }, [cam.isMuted]);
+  }, [cam.stream, cam.isMuted]); // Re-run if mute state changes or stream changes
 
   // Update Volume State (Audio Boost)
   useEffect(() => {
-      if (gainNodeRef.current) {
-          // Smooth transition for volume changes
+      if (gainNodeRef.current && audioCtxRef.current) {
           try {
-             gainNodeRef.current.gain.setTargetAtTime(cam.volume, audioCtxRef.current?.currentTime || 0, 0.1);
+             // Smooth transition for volume changes
+             gainNodeRef.current.gain.setTargetAtTime(cam.volume, audioCtxRef.current.currentTime, 0.1);
           } catch(e) {
              gainNodeRef.current.gain.value = cam.volume;
           }
@@ -669,20 +675,11 @@ const CameraMonitor: React.FC = () => {
           height: { ideal: 1080, min: 720 },
           frameRate: { ideal: 30 }
         },
+        // Relaxed audio constraints for compatibility
         audio: {
-          // --- AUDIO: UNCOMPRESSED / RAW ---
-          // Disabled processing to prevent "underwater" compression artifacts
-          echoCancellation: false,
-          noiseSuppression: false,
+          echoCancellation: false, 
+          noiseSuppression: false, 
           autoGainControl: false,
-          // @ts-ignore
-          googAutoGainControl: false,
-          // @ts-ignore
-          googNoiseSuppression: false,
-          // @ts-ignore
-          googHighpassFilter: false,
-          channelCount: 2, // Stereo
-          sampleRate: 48000
         }
       });
 
@@ -793,18 +790,9 @@ const CameraMonitor: React.FC = () => {
           frameRate: { ideal: 30 }
         },
         audio: {
-          // --- AUDIO: UNCOMPRESSED / RAW ---
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
-          // @ts-ignore
-          googAutoGainControl: false,
-          // @ts-ignore
-          googNoiseSuppression: false,
-          // @ts-ignore
-          googHighpassFilter: false,
-          channelCount: 2,
-          sampleRate: 48000
         }
       });
 
