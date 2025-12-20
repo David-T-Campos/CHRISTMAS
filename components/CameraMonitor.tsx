@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders } from 'lucide-react';
+import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders, XCircle, Power } from 'lucide-react';
 import { Peer, MediaConnection, DataConnection } from 'peerjs';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -60,9 +60,15 @@ const LiveVideoPlayer: React.FC<{
 
     video.srcObject = stream;
     
+    // Explicitly set muted to bypass autoplay restrictions on refresh
+    video.muted = true;
+    
     const playPromise = video.play();
     if (playPromise) {
-      playPromise.catch(() => {});
+      playPromise.catch(() => {
+        // Fallback for some browsers: try playing on next frame
+        setTimeout(() => video.play().catch(() => {}), 100);
+      });
     }
 
     // --- FIX 3: LATENCY CATCHUP ENGINE ---
@@ -134,10 +140,12 @@ const LiveVideoPlayer: React.FC<{
   return (
     <video
       ref={vidRef}
-      className={className}
-      muted={muted}
+      className={`${className} pointer-events-none`}
+      muted={true}
       playsInline
       autoPlay
+      controls={false}
+      style={{ WebkitUserSelect: 'none' }}
     />
   );
 };
@@ -419,7 +427,10 @@ const ExpandedCameraView: React.FC<{
 // --- MAIN COMPONENT ---
 const CameraMonitor: React.FC = () => {
   const { t } = useLanguage();
-  const [role, setRole] = useState<MonitorRole>('idle');
+  const [role, setRole] = useState<MonitorRole>(() => {
+    const saved = localStorage.getItem('monitor_role');
+    return (saved as MonitorRole) || 'idle';
+  });
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('idle');
   const [connMessage, setConnMessage] = useState('');
 
@@ -456,8 +467,21 @@ const CameraMonitor: React.FC = () => {
   const messageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    localStorage.setItem('monitor_role', role);
+  }, [role]);
+
+  useEffect(() => {
     return () => cleanup();
   }, []);
+
+  // --- FIX: Camera Initialization on Refresh ---
+  useEffect(() => {
+    // If the app restored 'camera' role from localStorage on refresh,
+    // we need to manually trigger camera hardware initialization.
+    if (role === 'camera' && !localStreamRef.current) {
+        startCamera();
+    }
+  }, []); // Only run once on mount
 
   const cleanup = useCallback(() => {
     // Clear all keepalive intervals
@@ -1064,107 +1088,110 @@ const CameraMonitor: React.FC = () => {
   }, [ensureDataConnection, updateCameraDataConnStatus]);
 
   // --- RENDER ---
-  if (role === 'camera') {
-    return (
-      <div className="fixed inset-0 z-[100] bg-black flex flex-col">
-        <audio ref={silentAudioRef} src={SILENT_MP3} loop playsInline hidden />
-
-        {isStealthMode && (
-          <div
-            className="fixed inset-0 z-[200] bg-black cursor-pointer touch-manipulation"
-            onClick={handleStealthTap}
-          ></div>
-        )}
-
-        <div className="relative flex-1 bg-black overflow-hidden group">
-          {localStream && (
-            <LiveVideoPlayer
-              stream={localStream}
-              className="w-full h-full object-cover"
-              muted={true}
-            />
-          )}
-
-          {/* INCOMING MESSAGE OVERLAY */}
-          {incomingMessage && (
-              <div className="absolute inset-0 z-50 flex items-center justify-center p-6 bg-red-900/40 animate-pulse-slow">
-                  <div className="bg-black/90 border-2 border-red-500 rounded-2xl p-6 w-full max-w-md shadow-[0_0_50px_rgba(220,38,38,0.5)]">
-                      <div className="flex items-center gap-3 mb-4 border-b border-red-500/30 pb-2">
-                          <AlertCircle className="w-8 h-8 text-red-500 animate-bounce" />
-                          <h3 className="text-xl font-black text-red-500 tracking-widest font-mono">MISSION ORDER</h3>
-                      </div>
-                      <p className="text-3xl font-bold text-white text-center uppercase tracking-wider font-cinzel leading-tight">
-                          {incomingMessage}
-                      </p>
-                      <button 
-                        onClick={() => setIncomingMessage(null)}
-                        className="w-full mt-6 bg-red-600 hover:bg-red-500 text-white font-bold py-3 rounded-lg uppercase tracking-widest"
-                      >
-                          ACKNOWLEDGE
-                      </button>
-                  </div>
-              </div>
-          )}
-
-          <div className="absolute inset-4 border-2 border-white/30 rounded-lg pointer-events-none">
-            <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-red-500 rounded-tl-lg"></div>
-            <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-red-500 rounded-tr-lg"></div>
-            <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-red-500 rounded-bl-lg"></div>
-            <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-red-500 rounded-br-lg"></div>
-          </div>
-
-          <div className="absolute top-8 left-8 flex items-center gap-3">
-            <div className="w-4 h-4 bg-red-600 rounded-full animate-pulse shadow-[0_0_15px_red] border border-red-400"></div>
-            <span className="text-red-500 font-mono font-bold tracking-[0.2em] drop-shadow-md">{t('recording')}</span>
-          </div>
-
-          <div className="absolute top-8 right-8">
-            <div className="bg-black/40 backdrop-blur-md border border-amber-500/50 px-5 py-3 rounded-lg shadow-lg">
-              <p className="text-[10px] text-amber-400 uppercase tracking-widest mb-1 font-bold">{t('feedId')}</p>
-              <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{myFeedId}</p>
-            </div>
-            {/* User Warning */}
-            <p className="text-[10px] text-red-500 font-bold uppercase tracking-widest mt-2 text-right bg-black/50 p-1 rounded">
-               Do not lock screen
-            </p>
-          </div>
-
-          <div className="absolute bottom-32 left-0 right-0 flex items-center justify-center gap-4 px-4">
-            <button
-              onClick={() => setIsStealthMode(true)}
-              className="bg-black/60 border border-white/20 text-white px-4 py-2 rounded-full flex items-center gap-2 backdrop-blur-md"
-            >
-              <MonitorOff className="w-4 h-4" />
-              <span className="text-xs font-bold uppercase">{t('stealthMode')}</span>
-            </button>
-
-            {activeViewers.length > 0 && (
-              <div className="bg-emerald-900/80 px-4 py-2 rounded-full border border-emerald-500/50 flex items-center gap-2">
-                <Eye className="w-4 h-4 text-emerald-300" />
-                <span className="text-emerald-100 text-xs font-bold uppercase tracking-wider">
-                  {activeViewers.length} {t('viewer')}{activeViewers.length > 1 ? 's' : ''}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="h-32 bg-gradient-to-t from-black to-transparent absolute bottom-0 w-full flex items-center justify-center pb-8 pt-12">
-          <button onClick={stopCamera} className="flex flex-col items-center gap-2 group transition-all">
-            <div className="rounded-full bg-red-600/20 p-2 border border-red-500/50 group-hover:bg-red-600/40 group-hover:scale-110 transition-all">
-              <StopCircle className="w-12 h-12 text-red-500 group-hover:text-red-400 transition-colors" />
-            </div>
-            <span className="text-xs text-red-400 font-bold uppercase tracking-widest bg-black/50 px-2 py-1 rounded">
-              {t('exitFeed')}
-            </span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="bg-gradient-to-br from-amber-900/90 to-amber-800/80 backdrop-blur-xl border border-amber-300/40 rounded-3xl p-6 shadow-2xl col-span-1 md:col-span-2 lg:col-span-3 min-h-[300px] flex flex-col relative overflow-hidden transition-all duration-300">
+      
+      {/* --- FIX: SCOUT ELF CAMERA PORTAL OVERLAY --- */}
+      {/* We use a Portal to ensure the camera UI covers everything and works reliably on Apple devices (stacking context) */}
+      {role === 'camera' && createPortal(
+        <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-fade-in overflow-hidden">
+          <audio ref={silentAudioRef} src={SILENT_MP3} loop playsInline hidden />
+
+          {isStealthMode && (
+            <div
+              className="fixed inset-0 z-[200] bg-black cursor-pointer touch-manipulation"
+              onClick={handleStealthTap}
+            ></div>
+          )}
+
+          <div className="relative flex-1 bg-black overflow-hidden group">
+            {localStream && (
+              <LiveVideoPlayer
+                stream={localStream}
+                className="w-full h-full object-cover"
+                muted={true}
+              />
+            )}
+
+            {/* INCOMING MESSAGE OVERLAY */}
+            {incomingMessage && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center p-6 bg-red-900/40 animate-pulse-slow">
+                    <div className="bg-black/90 border-2 border-red-500 rounded-2xl p-6 w-full max-w-md shadow-[0_0_50px_rgba(220,38,38,0.5)]">
+                        <div className="flex items-center gap-3 mb-4 border-b border-red-500/30 pb-2">
+                            <AlertCircle className="w-8 h-8 text-red-500 animate-bounce" />
+                            <h3 className="text-xl font-black text-red-500 tracking-widest font-mono">MISSION ORDER</h3>
+                        </div>
+                        <p className="text-3xl font-bold text-white text-center uppercase tracking-wider font-cinzel leading-tight">
+                            {incomingMessage}
+                        </p>
+                        <button 
+                          onClick={() => setIncomingMessage(null)}
+                          className="w-full mt-6 bg-red-600 hover:bg-red-500 text-white font-bold py-3 rounded-lg uppercase tracking-widest"
+                        >
+                            ACKNOWLEDGE
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            <div className="absolute inset-4 border-2 border-white/30 rounded-lg pointer-events-none">
+              <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-red-500 rounded-tl-lg"></div>
+              <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-red-500 rounded-tr-lg"></div>
+              <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-red-500 rounded-bl-lg"></div>
+              <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-red-500 rounded-br-lg"></div>
+            </div>
+
+            <div className="absolute top-8 left-8 flex items-center gap-3">
+              <div className="w-4 h-4 bg-red-600 rounded-full animate-pulse shadow-[0_0_15px_red] border border-red-400"></div>
+              <span className="text-red-500 font-mono font-bold tracking-[0.2em] drop-shadow-md">{t('recording')}</span>
+            </div>
+
+            <div className="absolute top-8 right-8">
+              <div className="bg-black/40 backdrop-blur-md border border-amber-500/50 px-5 py-3 rounded-lg shadow-lg">
+                <p className="text-[10px] text-amber-400 uppercase tracking-widest mb-1 font-bold">{t('feedId')}</p>
+                <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{myFeedId}</p>
+              </div>
+              <p className="text-[10px] text-red-500 font-bold uppercase tracking-widest mt-2 text-right bg-black/50 p-1 rounded">
+                 Do not lock screen
+              </p>
+            </div>
+
+            <div className="absolute bottom-32 left-0 right-0 flex items-center justify-center gap-4 px-4">
+              <button
+                onClick={() => setIsStealthMode(true)}
+                className="bg-black/60 border border-white/20 text-white px-4 py-2 rounded-full flex items-center gap-2 backdrop-blur-md"
+              >
+                <MonitorOff className="w-4 h-4" />
+                <span className="text-xs font-bold uppercase">{t('stealthMode')}</span>
+              </button>
+
+              {activeViewers.length > 0 && (
+                <div className="bg-emerald-900/80 px-4 py-2 rounded-full border border-emerald-500/50 flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-emerald-300" />
+                  <span className="text-emerald-100 text-xs font-bold uppercase tracking-wider">
+                    {activeViewers.length} {t('viewer')}{activeViewers.length > 1 ? 's' : ''}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="h-32 bg-gradient-to-t from-black to-transparent absolute bottom-0 w-full flex items-center justify-center pb-8 pt-12">
+            <button onClick={stopCamera} className="flex flex-col items-center gap-2 group transition-all">
+              <div className="rounded-full bg-red-600/20 p-2 border border-red-500/50 group-hover:bg-red-600/40 group-hover:scale-110 transition-all">
+                <Power className="w-12 h-12 text-red-500 group-hover:text-red-400 transition-colors" />
+              </div>
+              <span className="text-xs text-red-400 font-bold uppercase tracking-widest bg-black/50 px-2 py-1 rounded">
+                {t('exitFeed')}
+              </span>
+            </button>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* --- NORMAL UI: CARD COMPONENT --- */}
+      {/* By keeping this wrapper always in the grid, we preserve the layout height and prevent scroll position loss when exiting camera mode */}
       <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/10 rounded-full blur-[80px] pointer-events-none"></div>
       <div className="absolute bottom-0 left-0 w-64 h-64 bg-yellow-500/10 rounded-full blur-[80px] pointer-events-none"></div>
 
@@ -1223,6 +1250,14 @@ const CameraMonitor: React.FC = () => {
 
       {/* Content */}
       <div className="flex-1 relative z-10 min-h-[300px]">
+        {role === 'camera' && (
+          /* While in camera mode, we show a thematic placeholder in the grid item to keep the page length stable */
+          <div className="h-full flex flex-col items-center justify-center gap-4 py-8 animate-fade-in opacity-50">
+             <Radar className="w-16 h-16 text-amber-500/30 animate-spin-slow" />
+             <p className="text-amber-200 font-mono text-xs uppercase tracking-[0.2em] animate-pulse">Scout Elf Operations in Progress</p>
+          </div>
+        )}
+
         {role === 'idle' && (
           <div className="h-full flex flex-col items-center justify-center gap-8 py-8 animate-fade-in-up">
             <div className="flex flex-col sm:flex-row gap-6 w-full max-w-2xl px-4">
@@ -1286,6 +1321,7 @@ const CameraMonitor: React.FC = () => {
       </div>
 
       {expandedCameraId && role === 'viewer' && (() => {
+        // Fixed error: changed 'i' to 'c' to match the parameter name in find callback
         const cam = connectedCameras.find(c => c.id === expandedCameraId);
         return cam ? (
           <ExpandedCameraView
@@ -1305,6 +1341,19 @@ const CameraMonitor: React.FC = () => {
         }
         .animate-pulse-slow {
             animation: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        /* Aggressively hide all webkit media controls */
+        video::-webkit-media-controls {
+            display: none !important;
+        }
+        video::-webkit-media-controls-start-playback-button {
+            display: none !important;
+        }
+        video::-webkit-media-controls-enclosure {
+            display: none !important;
+        }
+        video::-webkit-media-controls-panel {
+            display: none !important;
         }
       `}</style>
     </div>

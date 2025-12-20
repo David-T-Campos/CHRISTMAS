@@ -1,4 +1,3 @@
-
 import React, { useState, useEffect, useRef } from 'react';
 import { Bell, Radio, Check, X, Eye, Activity, Music, ArrowRight, XCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -15,7 +14,10 @@ interface SignalState {
 
 const AudienceSignals: React.FC = () => {
   const { t, language } = useLanguage();
-  const [mode, setMode] = useState<'SELECT' | 'SPOTTER' | 'CONTROL'>('SELECT');
+  const [mode, setMode] = useState<'SELECT' | 'SPOTTER' | 'CONTROL'>(() => {
+    const saved = localStorage.getItem('audience_mode');
+    return (saved as 'SELECT' | 'SPOTTER' | 'CONTROL') || 'SELECT';
+  });
   
   // Data State
   const [nextEvent, setNextEvent] = useState<EventItem | null>(null);
@@ -28,6 +30,10 @@ const AudienceSignals: React.FC = () => {
   const hasPlayedAlertRef = useRef(false);
 
   // --- Subscriptions ---
+
+  useEffect(() => {
+    localStorage.setItem('audience_mode', mode);
+  }, [mode]);
 
   // 1. Listen to Events & Global State (To determine Next Event)
   useEffect(() => {

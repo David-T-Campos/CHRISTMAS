@@ -45,12 +45,17 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   const { t } = useLanguage();
   
   // State
-  const [role, setRole] = useState<BroadcastRole>('broadcaster');
+  const [role, setRole] = useState<BroadcastRole>(() => {
+    const saved = localStorage.getItem('announcer_role');
+    return (saved as BroadcastRole) || 'broadcaster';
+  });
   const [feedState, setFeedState] = useState<FeedState>('idle');
   const [liveVolume, setLiveVolume] = useState(4.0);
   const [stationId, setStationId] = useState('');
   const [targetStationId, setTargetStationId] = useState('');
-  const [userName, setUserName] = useState('');
+  const [userName, setUserName] = useState(() => {
+    return localStorage.getItem('announcer_username') || '';
+  });
   const [statusMessage, setStatusMessage] = useState('');
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [targetIds, setTargetIds] = useState<string[]>([]);
@@ -86,6 +91,14 @@ const BilingualAnnouncer: React.FC<BilingualAnnouncerProps> = ({ isAssistantMode
   // EFFECTS
   // ============================================
   
+  useEffect(() => {
+    localStorage.setItem('announcer_role', role);
+  }, [role]);
+
+  useEffect(() => {
+    localStorage.setItem('announcer_username', userName);
+  }, [userName]);
+
   useEffect(() => {
     if (isAssistantMode) {
         setRole('receiver');

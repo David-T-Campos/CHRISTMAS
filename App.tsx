@@ -1,5 +1,4 @@
-
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Snowfall from './components/Snowfall';
 import BilingualAnnouncer from './components/BilingualAnnouncer';
 import EventTracker from './components/EventTracker';
@@ -12,7 +11,14 @@ import { Globe } from 'lucide-react';
 
 const App: React.FC = () => {
   const { language, setLanguage, t } = useLanguage();
-  const [isAssistantMode, setIsAssistantMode] = useState(false);
+  const [isAssistantMode, setIsAssistantMode] = useState(() => {
+    const saved = localStorage.getItem('is_assistant_mode');
+    return saved === 'true';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('is_assistant_mode', String(isAssistantMode));
+  }, [isAssistantMode]);
 
   const toggleLanguage = () => {
     setLanguage(language === 'en' ? 'pt' : 'en');
