@@ -1,20 +1,25 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# North Pole Command Center — XMAS26
 
-# Run and deploy your AI Studio app
+Three-section Christmas operations app. React + Vite + PeerJS. Original 2025 source is preserved on backup/xmas25-before-2026-overhaul. New active interface does not use or mutate the old Firebase data.
 
-This contains everything you need to run your app locally.
+## Operation
 
-View your app in AI Studio: https://ai.studio/apps/drive/175T36gRGbVysAvTlDMU4FACN73DGOCiX
+1. Open Operations and enter the agreed convenience PIN. **It is public source, not authentication.**
+2. Start a session. Share the staff and audience invite links privately. Approve only the intended phones, individually. A random room ID plus explicit approval gates media and messages. The operator tab must remain open. No automatic camera or microphone activation.
+3. Staff select Diana, Carolina or Guest. Guest can broadcast a consenting camera and receive announcements, not chat. Named performers can chat in their permitted rooms and choose voice listening/talkback. Camera and voice are separate streams. Camera audio is disabled; camera quality is requested, not guaranteed. Stop camera/talkback before acrobatics if equipment is unsafe.
+4. Operator tests physical headphones/output and speaker routing before sending voice or public audio. Incoming private talkback is muted until a non-default output is selected and confirmed; mobile browsers can switch to speaker when earbuds disconnect. No automatic headset-route guarantee. 
+5. Import legally obtained recordings, music and slide images on the operator computer. Files are stored in browser IndexedDB, never in the repository or a remote store. The soundboard uses imported recordings; no synthesized sound effects. CC0 sources are linked in the UI. Slides may keep current music, switch tracks with a fade, or fade to silence. Arrow keys / Escape control presentation. Test wireless screen mirroring separately.
+6. Start and finish activities manually. Reorder upcoming events by drag or buttons; log actual times and active duration. Seed times are proposals, not fixed schedule. Export the log before reset.
+7. Audience observer sends feedback and gets explicit acknowledgement; no signal advances the schedule.
 
-## Run Locally
+## Current limitations
 
-**Prerequisites:**  Node.js
+This is a peer-hosted first implementation, not a server-authenticated service. The fixed PIN is only a local convenience lock. The random invitation is separate and must be kept private. The operator is the message relay; messages are not end-to-end encrypted against the host. Four chat rooms are defined; only members see their room in the normal interface. Session data, messages and connections are in memory for the live session and lost on refresh/end. The operational event log is persisted on the operator browser. No database migration or paid service. The PeerJS signaling service and network connectivity are external dependencies. No guarantee of NAT traversal, screen-lock behavior or delivery if the operator is offline. The notification implementation uses browser notification permission and a service worker for notifications from the connected page; it is **not server Web Push**. Home Screen installation depends on device/browser. No sound effect files or copyrighted music bundled. No automatic physical camera bitrate improvement is promised; the UI requests 720p or 1080p. Existing hierarchy terminal is represented by a simple role list; the old source remains available. Old countdown/provisions are not rendered. Separate device testing required.
 
+## Development
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+npm install
+npm run build
+node --test tests/show26.test.js
+
+Before release verify actual two performer devices, a guest camera device, operator talkback output, public audio and wireless TV. Do not rely on successful compilation alone.

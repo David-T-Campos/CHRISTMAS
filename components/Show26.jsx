@@ -1,0 +1,33 @@
+import React,{useEffect,useState} from 'react';
+import {elapsed,nextEvent,terminal} from '../services/show26.js';
+const statusPt={upcoming:'Por iniciar',running:'Em curso',paused:'Pausa',completed:'Concluído',skipped:'Ignorado',postponed:'Adiado'};
+const dur=ms=>{const s=Math.floor(Math.max(0,ms)/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const fmt=(n,pt)=>n==null?'—':new Intl.DateTimeFormat(pt?'pt-PT':'en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(n);
+export function Schedule26({show,dispatch,pt,readOnly=false}){
+ const tr=(en,p)=>pt?p:en;
+ const [now,setNow]=useState(Date.now()),[edit,setEdit]=useState(null),[name,setName]=useState(''),[port,setPort]=useState(''),[time,setTime]=useState(''),[optional,setOptional]=useState(false),[drag,setDrag]=useState(null);
+ useEffect(()=>{const t=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(t)},[]);
+ if(!show)return <div className="np-panel"><p>{tr('Waiting for the operator’s schedule.','A aguardar o programa do operador.')}</p></div>;
+ const current=show.events.find(e=>e.id===show.activeId),next=nextEvent(show);
+ const title=e=>e?(pt?e.pt:e.en):'—';
+ const action=(type,id,more={})=>dispatch?.({type,id,...more});
+ function begin(e){setEdit(e?.id||'new');setName(e?.en||'');setPort(e?.pt||'');setTime(e?.time||'');setOptional(!!e?.optional)}
+ function save(e){e.preventDefault();if(!name.trim())return;if(action(edit==='new'?'add':'edit',edit,{en:name,pt:port,time,optional})!==false)setEdit(null)}
+ const eligible=show.events.filter(e=>['upcoming','postponed'].includes(e.status));
+ return <section className="np-panel schedule26">
+  <div className="np-heading"><div><span className="np-kicker">{tr('Christmas Eve · flexible programme','Véspera de Natal · programa flexível')}</span><h2>{tr('Run of Show','Programa')}</h2></div><span className="np-chip">{show.events.filter(e=>terminal(e.status)).length}/{show.events.length}</span></div>
+  <div className="np-current"><span>{show.standby?tr('STANDBY','EM ESPERA'):tr('Now playing','Em curso')}</span><h3>{title(current)}</h3><div className="np-row"><strong className="np-timer">{current?dur(elapsed(current,now)):'00:00'}</strong>{current&&<small>{tr('Started','Início')} {fmt(current.start,pt)}</small>}</div></div>
+  <div className="np-next"><span>{tr('Up next','A seguir')}</span><strong>{title(next)}</strong><small>{next?.time||tr('Flexible','Flexível')}</small></div>
+  {!readOnly&&<div className="np-row"><button className="np-gold" disabled={!current} onClick={()=>action('finish',current?.id)}>{tr('Finish activity','Concluir atividade')}</button><button className="np-secondary" disabled={!!current||!next||show.standby} onClick={()=>action('start',next?.id)}>{tr('Start next','Iniciar seguinte')}</button><button onClick={()=>action(show.standby?'resume':'standby')}>{show.standby?tr('Resume programme','Retomar programa'):tr('Standby','Espera')}</button></div>}
+  <p className="np-muted">{tr('Times are estimates. Activities advance only when the operator starts or finishes them.','As horas são estimativas. As atividades só avançam quando o operador as inicia ou conclui.')}</p>
+  <div className="np-events">{show.events.map(e=>{const open=['upcoming','postponed'].includes(e.status),i=eligible.indexOf(e);return <article key={e.id} className={'np-event '+(e.id===show.activeId?'np-event-active':'')} draggable={!readOnly&&open} onDragStart={ev=>{setDrag(e.id);ev.dataTransfer.setData('text/plain',e.id);ev.dataTransfer.effectAllowed='move'}} onDragOver={ev=>{if(!readOnly&&open)ev.preventDefault()}} onDrop={ev=>{ev.preventDefault();if(drag&&drag!==e.id&&open)action('reorder',drag,{before:e.id});setDrag(null)}} onDragEnd={()=>setDrag(null)}>
+   <div className="np-event-title"><span className="np-event-time">{e.time||'—'}</span><div><strong>{title(e)}</strong><small>{pt?statusPt[e.status]:e.status}{e.optional?' · '+tr('Optional','Opcional'):''}</small>{e.start!==null&&<small>{fmt(e.start,pt)} — {fmt(e.end,pt)} · {dur(elapsed(e,now))}</small>}</div></div>
+   {!readOnly&&<div className="np-actions">{open&&<><button disabled={!!current||show.standby} onClick={()=>action('start',e.id)}>{tr('Start','Iniciar')}</button><button onClick={()=>action('postpone',e.id)}>{tr('Postpone','Adiar')}</button><button onClick={()=>action('skip',e.id)}>{tr('Skip','Ignorar')}</button><button aria-label={tr('Move earlier','Mover para cima')} disabled={i<=0} onClick={()=>action('reorder',e.id,{before:eligible[i-1].id})}>↑</button><button aria-label={tr('Move later','Mover para baixo')} disabled={i>=eligible.length-1} onClick={()=>action('reorder',e.id,{before:eligible[i+1].id,after:true})}>↓</button></>}{['skipped','postponed'].includes(e.status)&&<button onClick={()=>action('restore',e.id)}>{tr('Restore','Restaurar')}</button>}{!terminal(e.status)&&<button onClick={()=>begin(e)}>{tr('Edit','Editar')}</button>}</div>}
+  </article>})}</div>
+  {!readOnly&&<><button className="np-secondary" onClick={()=>begin(null)}>{tr('+ Add activity','+ Adicionar atividade')}</button>{edit&&<form className="np-edit" onSubmit={save}><label>{tr('English title','Título em inglês')}<input required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><label>{tr('Portuguese title','Título em português')}<input maxLength={120} value={port} onChange={e=>setPort(e.target.value)}/></label><label>{tr('Approximate time','Hora aproximada')}<input type="time" value={time} onChange={e=>setTime(e.target.value)}/></label><label className="np-inline"><input type="checkbox" checked={optional} onChange={e=>setOptional(e.target.checked)}/>{tr('Optional','Opcional')}</label><div className="np-row"><button className="np-gold" type="submit">{tr('Save activity','Guardar atividade')}</button><button type="button" onClick={()=>setEdit(null)}>{tr('Cancel','Cancelar')}</button></div></form>}</>}
+ </section>
+}
+export function Log26({show,pt,reset,exportLog}){
+ const tr=(en,p)=>pt?p:en;
+ return <section className="np-panel"><div className="np-heading"><h2>{tr('Operations log','Registo de operações')}</h2><span className="np-chip">{show.log.length}</span></div><div className="np-log">{show.log.length===0?<p className="np-muted">{tr('The log will appear as you operate the show.','O registo aparece durante o espetáculo.')}</p>:show.log.slice().reverse().map(e=><div key={e.id}><time>{fmt(e.time,pt)}</time><strong>{e.type}</strong><span>{e.detail}</span></div>)}</div><div className="np-row"><button onClick={exportLog}>{tr('Export JSON','Exportar JSON')}</button><button onClick={reset} className="np-danger">{tr('Reset programme','Repor programa')}</button></div></section>
+}

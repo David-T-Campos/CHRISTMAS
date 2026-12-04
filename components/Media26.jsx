@@ -1,0 +1,77 @@
+import React,{useEffect,useRef,useState} from 'react';
+const DB='npcc26-private-media';
+function db(){return new Promise((resolve,reject)=>{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>r.result.createObjectStore('files',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
+async function mediaOp(mode,action){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction('files',mode);const r=action(tx.objectStore('files'));tx.oncomplete=()=>{d.close();resolve(r.result)};tx.onerror=()=>{d.close();reject(tx.error)};tx.onabort=()=>{d.close();reject(tx.error)};});}
+const loadFiles=()=>mediaOp('readonly',s=>s.getAll());
+const putFile=f=>mediaOp('readwrite',s=>s.put(f));
+const removeFile=id=>mediaOp('readwrite',s=>s.delete(id));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+export function MediaDesk({pt,onLog}){
+ const tr=(en,p)=>pt?p:en;
+ const [files,setFiles]=useState([]),[status,setStatus]=useState(''),[volume,setVolume]=useState(.65),[fade,setFade]=useState(2),[playing,setPlaying]=useState(null),[paused,setPaused]=useState(true),[position,setPosition]=useState(0),[duration,setDuration]=useState(0);
+ const [slides,setSlides]=useState(()=>{try{return JSON.parse(localStorage.getItem('npcc26-slides')||'[]')}catch{return[]}}),[slide,setSlide]=useState(-1),[present,setPresent]=useState(false),[sink,setSink]=useState('default'),[outputs,setOutputs]=useState([]),[pa,setPa]=useState(false);
+ const decks=useRef(null),active=useRef(0),generation=useRef(0),gain=useRef(.65),urls=useRef(new Set()),sound=useRef(null),mic=useRef(null),micAudio=useRef(null),stage=useRef(null),current=useRef(null);
+ const tracks=files.filter(f=>f.kind==='music'),effects=files.filter(f=>f.kind==='effect'),images=files.filter(f=>f.kind==='image');
+ useEffect(()=>{decks.current=[new Audio(),new Audio()];const timer=setInterval(()=>{const a=decks.current?.[active.current];if(a){setPosition(a.currentTime||0);setDuration(Number.isFinite(a.duration)?a.duration:0);setPaused(a.paused)}},500);loadFiles().then(setFiles).catch(e=>setStatus(String(e)));return()=>{generation.current++;clearInterval(timer);decks.current?.forEach(a=>{a.pause();a.removeAttribute('src');a.load()});sound.current?.pause();mic.current?.getTracks().forEach(t=>t.stop());micAudio.current?.pause();for(const u of urls.current)URL.revokeObjectURL(u);urls.current.clear()};},[]);
+ useEffect(()=>{localStorage.setItem('npcc26-slides',JSON.stringify(slides))},[slides]);
+ useEffect(()=>{gain.current=volume;const a=decks.current?.[active.current];if(a)a.volume=volume},[volume]);
+ useEffect(()=>{const f=()=>{if(!document.fullscreenElement)setPresent(false)};document.addEventListener('fullscreenchange',f);return()=>document.removeEventListener('fullscreenchange',f)},[]);
+ async function importFiles(e,kind){const list=Array.from(e.target.files||[]);e.target.value='';try{for(const blob of list){if(!blob.type.startsWith(kind==='image'?'image/':'audio/')&&!/\.(mp3|wav|m4a|aac|ogg|flac|webp|png|jpe?g)$/i.test(blob.name))continue;await putFile({id:crypto.randomUUID(),kind,name:blob.name,blob})}setFiles(await loadFiles());setStatus(tr('Imported locally. No upload.','Importado localmente. Sem envio.'))}catch(err){setStatus(String(err))}}
+ const urlFor=f=>{const u=URL.createObjectURL(f.blob);urls.current.add(u);return u};
+ async function route(a,id=sink){if(typeof a.setSinkId==='function')await a.setSinkId(id==='default'?'':id);else if(id!=='default')throw Error('Output selection is not supported in this browser.')}
+ async function refreshOutputs(){try{if(navigator.mediaDevices?.selectAudioOutput){const d=await navigator.mediaDevices.selectAudioOutput();setSink(d.deviceId);for(const a of [...decks.current,sound.current,micAudio.current].filter(Boolean))await route(a,d.deviceId)}const list=await navigator.mediaDevices.enumerateDevices();setOutputs(list.filter(d=>d.kind==='audiooutput'&&d.deviceId));}catch(e){setStatus(String(e))}}
+ async function selectSink(id){try{for(const a of [...decks.current,sound.current,micAudio.current].filter(Boolean))await route(a,id);setSink(id)}catch(e){setStatus(String(e))}}
+ async function play(id,seconds=fade){
+  const f=tracks.find(t=>t.id===id);if(!f||!decks.current)return false;
+  const token=++generation.current;const old=decks.current[active.current];const ni=1-active.current;const next=decks.current[ni];
+  next.pause();if(next.src.startsWith('blob:')){URL.revokeObjectURL(next.src);urls.current.delete(next.src)}
+  next.src=urlFor(f);next.volume=0;
+  try{await route(next);await next.play();if(token!==generation.current){next.pause();return false}
+   const start=performance.now(),ms=Math.max(0,Number(seconds)||0)*1000,oldStart=old.paused?0:old.volume;
+   active.current=ni;current.current=id;setPlaying(id);setPaused(false);onLog('music',f.name);
+   do{if(token!==generation.current)return false;const p=ms===0?1:Math.min(1,(performance.now()-start)/ms);next.volume=Math.min(1,gain.current*p);old.volume=Math.max(0,oldStart*(1-p));if(p>=1)break;await sleep(35)}while(true);
+   old.pause();old.volume=0;return true;
+  }catch(e){next.pause();setStatus(String(e));return false}
+ }
+ async function fadeOut(){const token=++generation.current;const a=decks.current?.[active.current];if(!a)return;const start=performance.now(),v=a.volume,ms=Math.max(0,fade*1000);do{if(token!==generation.current)return;const p=ms?Math.min(1,(performance.now()-start)/ms):1;a.volume=v*(1-p);if(p>=1)break;await sleep(35)}while(true);a.pause();setPaused(true);onLog('music-fade','Fade out')}
+ function stop(){generation.current++;decks.current?.forEach(a=>{a.pause();a.currentTime=0});setPaused(true);onLog('music-stop','Stopped')}
+ async function resume(){try{const a=decks.current?.[active.current];if(!a?.src)return;a.volume=gain.current;await route(a);await a.play();setPaused(false)}catch(e){setStatus(String(e))}}
+ async function effect(f){try{sound.current?.pause();if(sound.current?.src.startsWith('blob:')){URL.revokeObjectURL(sound.current.src);urls.current.delete(sound.current.src)}const a=new Audio(urlFor(f));sound.current=a;a.volume=Math.min(.65,volume);await route(a);await a.play();onLog('sound-effect',f.name)}catch(e){setStatus(String(e))}}
+ async function togglePA(){if(mic.current){mic.current.getTracks().forEach(t=>t.stop());mic.current=null;micAudio.current?.pause();micAudio.current=null;setPa(false);onLog('pa','Closed');return}
+  try{const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});const a=new Audio();a.srcObject=stream;a.volume=.35;mic.current=stream;micAudio.current=a;await route(a);await a.play();setPa(true);onLog('pa','Opened')}catch(e){mic.current?.getTracks().forEach(t=>t.stop());mic.current=null;micAudio.current=null;setPa(false);setStatus(String(e))}}
+ function addSlide(){if(!images.length)return;setSlides(x=>[...x,{id:crypto.randomUUID(),image:images[0].id,music:'',fade:fade}])}
+ const updateSlide=(id,change)=>setSlides(x=>x.map(s=>s.id===id?{...s,...change}:s));
+ async function goSlide(index){if(index<0||index>=slides.length)return;const s=slides[index];setSlide(index);onLog('slide',String(index+1));if(s.music==='silence')await fadeOut();else if(s.music&&s.music!==current.current)await play(s.music,s.fade)}
+ async function startShow(){if(!slides.length)return;setPresent(true);try{if(stage.current?.requestFullscreen)await stage.current.requestFullscreen()}catch(e){setStatus(tr('Fullscreen unavailable; using presentation overlay.','Ecrã inteiro indisponível; a usar modo apresentação.'))}await goSlide(0)}
+ function exitShow(){setPresent(false);if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
+ useEffect(()=>{if(!present)return;function key(e){if(e.key==='Escape'){exitShow();return}if(['ArrowRight','ArrowDown',' '].includes(e.key)){e.preventDefault();goSlide(slide+1)}else if(['ArrowLeft','ArrowUp'].includes(e.key)){e.preventDefault();goSlide(slide-1)}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[present,slide,slides,tracks,sink,fade,volume]);
+ async function deleteFile(f){if(!confirm(tr('Remove this local file?','Remover este ficheiro local?')))return;if(f.id===playing)stop();await removeFile(f.id);setSlides(x=>x.filter(s=>s.image!==f.id).map(s=>s.music===f.id?{...s,music:''}:s));setFiles(await loadFiles())}
+ const img=images.find(f=>f.id===slides[slide]?.image);
+ return <section className="np-panel media-desk" aria-label={tr('Show control','Controlo do espetáculo')}>
+  <div className="np-heading"><div><span className="np-kicker">{tr('Public audio · local files','Áudio público · ficheiros locais')}</span><h2>{tr('Music & stage','Música e palco')}</h2></div><span className="np-chip">{pa?'PA LIVE':tr('Control desk','Mesa de controlo')}</span></div>
+  <div className="np-note">{tr('Use music you own or may legally use. Files stay in this browser. Test speaker output before the show.','Use música que possui ou tem autorização para usar. Os ficheiros ficam neste navegador. Teste a coluna antes do espetáculo.')}</div>
+  <div className="np-row"><label>{tr('Speaker output','Saída da coluna')}<select value={sink} onChange={e=>selectSink(e.target.value)}><option value="default">{tr('Windows default','Predefinição do Windows')}</option>{outputs.filter(o=>o.deviceId!=='default').map(o=><option key={o.deviceId} value={o.deviceId}>{o.label||o.deviceId.slice(0,8)}</option>)}</select></label><button onClick={refreshOutputs}>{tr('Choose / refresh output','Escolher / atualizar saída')}</button></div>
+  <div className="np-subhead">{tr('Music library','Biblioteca de música')}</div>
+  <label className="np-upload">{tr('Import local music files','Importar música local')}<input type="file" accept="audio/*,.m4a,.mp3,.wav" multiple onChange={e=>importFiles(e,'music')}/></label>
+  {tracks.length===0&&<p className="np-muted">{tr('Import your Christmas playlist or individual tracks.','Importe a sua lista de Natal ou faixas individuais.')}</p>}
+  {tracks.map(f=><div className="np-file" key={f.id}><span>{f.name}{f.id===playing?' ●':''}</span><button onClick={()=>play(f.id)}>{tr('Play / fade','Tocar / transição')}</button><button aria-label={tr('Remove file','Remover ficheiro')} onClick={()=>deleteFile(f)}>×</button></div>)}
+  <div className="np-row"><button onClick={paused?resume:()=>{generation.current++;decks.current?.forEach(a=>a.pause());setPaused(true)}}>{paused?tr('Resume','Retomar'):tr('Pause','Pausa')}</button><button onClick={fadeOut}>{tr('Fade out','Desvanecer')}</button><button onClick={stop}>{tr('Stop','Parar')}</button></div>
+  <label>{tr('Position','Posição')} {Math.floor(position/60)}:{String(Math.floor(position%60)).padStart(2,'0')}<input aria-label={tr('Playback position','Posição')} type="range" min="0" max={duration||1} step=".1" value={Math.min(position,duration||1)} onChange={e=>{decks.current[active.current].currentTime=+e.target.value;setPosition(+e.target.value)}}/></label>
+  <div className="np-row"><label>{tr('Volume','Volume')} {Math.round(volume*100)}%<input type="range" min="0" max="1" step=".01" value={volume} onChange={e=>setVolume(+e.target.value)}/></label><label>{tr('Fade duration','Duração da transição')}<input type="number" min="0" max="12" value={fade} onChange={e=>setFade(Math.min(12,Math.max(0,+e.target.value)))}/></label></div>
+  <button className={pa?'np-danger':'np-secondary'} onClick={togglePA}>{pa?tr('Stop public microphone','Desligar microfone público'):tr('Open public microphone','Ligar microfone público')}</button>
+  <p className="np-muted">{tr('Public microphone is live on the selected speaker; keep it away from that speaker to avoid feedback.','O microfone público toca na coluna selecionada; mantenha-o afastado da coluna para evitar realimentação.')}</p>
+  <div className="np-subhead">{tr('Soundboard','Efeitos sonoros')}</div>
+  <label className="np-upload">{tr('Import recorded sound effects','Importar efeitos gravados')}<input type="file" multiple accept="audio/*" onChange={e=>importFiles(e,'effect')}/></label>
+  <p className="np-muted"><a href="https://freesound.org/people/BrianJamesLong/sounds/330415/" target="_blank" rel="noreferrer">CC0 · The Bells of Santa Claus — BrianJamesLong</a> · <a href="https://freesound.org/people/Sadiquecat/sounds/791477/" target="_blank" rel="noreferrer">CC0 · Bell 03 OS — Sadiquecat</a></p>
+  {effects.map(f=><div className="np-file" key={f.id}><span>{f.name}</span><button onClick={()=>effect(f)}>{tr('Cue','Tocar')}</button><button aria-label={tr('Remove effect','Remover efeito')} onClick={()=>deleteFile(f)}>×</button></div>)}
+  <button onClick={()=>sound.current?.pause()}>{tr('Stop effects','Parar efeitos')}</button>
+  <div className="np-subhead">{tr('Theatre slides','Diapositivos do teatro')}</div>
+  <label className="np-upload">{tr('Import images','Importar imagens')}<input type="file" accept="image/*" multiple onChange={e=>importFiles(e,'image')}/></label>
+  {slides.map((s,i)=><div className="np-slide-row" key={s.id}><strong>{i+1}</strong><label>{tr('Image','Imagem')}<select value={s.image} onChange={e=>updateSlide(s.id,{image:e.target.value})}>{images.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label><label>{tr('Music cue','Música')}<select value={s.music} onChange={e=>updateSlide(s.id,{music:e.target.value})}><option value="">{tr('Keep current','Manter atual')}</option><option value="silence">{tr('Fade to silence','Desvanecer até silêncio')}</option>{tracks.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label><label>{tr('Fade (s)','Transição (s)')}<input type="number" min="0" max="12" value={s.fade} onChange={e=>updateSlide(s.id,{fade:Math.max(0,Math.min(12,+e.target.value))})}/></label><button aria-label={tr('Move slide up','Subir diapositivo')} disabled={i===0} onClick={()=>setSlides(x=>{const y=[...x];[y[i-1],y[i]]=[y[i],y[i-1]];return y})}>↑</button><button aria-label={tr('Remove slide','Remover diapositivo')} onClick={()=>setSlides(x=>x.filter(z=>z.id!==s.id))}>×</button></div>)}
+  <div className="np-row"><button disabled={!images.length} onClick={addSlide}>{tr('Add slide','Adicionar diapositivo')}</button><button className="np-gold" disabled={!slides.length} onClick={startShow}>{tr('Start presentation','Iniciar apresentação')}</button></div>
+  <p className="np-muted">{tr('Arrow keys change slides and linked music; Escape exits. Test wireless mirroring and silence private notifications before sharing your whole screen.','As setas mudam o diapositivo e a música associada; Escape sai. Teste a projeção sem fios e silencie notificações privadas antes de partilhar o ecrã inteiro.')}</p>
+  <div ref={stage} className={'np-stage '+(present?'np-stage-open':'np-stage-closed')} aria-hidden={!present}>{present&&<><StageImage file={img}/><div className="np-stage-tools"><button onClick={()=>goSlide(slide-1)} disabled={slide<=0}>‹</button><span>{slide+1} / {slides.length}</span><button onClick={()=>goSlide(slide+1)} disabled={slide>=slides.length-1}>›</button><button onClick={exitShow}>{tr('Exit','Sair')}</button></div></>}</div>
+  <p className="np-status" role="status">{status}</p>
+ </section>
+}
+function StageImage({file}){const [src,setSrc]=useState('');useEffect(()=>{if(!file){setSrc('');return}const u=URL.createObjectURL(file.blob);setSrc(u);return()=>URL.revokeObjectURL(u)},[file]);return src?<img src={src} alt={file?.name||''}/>:<div className="np-stage-blank"/>}

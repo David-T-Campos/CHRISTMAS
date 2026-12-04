@@ -1,0 +1,17 @@
+{
+  "name": "North Pole Command Center 2026",
+  "short_name": "NPCC 2026",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#100808",
+  "theme_color": "#471619",
+  "icons": [
+    {
+      "src": "/npcc-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

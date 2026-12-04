@@ -1,129 +1,95 @@
-import React, { useState, useEffect } from 'react';
-import Snowfall from './components/Snowfall';
-import BilingualAnnouncer from './components/BilingualAnnouncer';
-import EventTracker from './components/EventTracker';
-import SantaCountdown from './components/SantaCountdown';
-import HierarchyTerminal from './components/HierarchyTerminal';
-import CameraMonitor from './components/CameraMonitor';
-import AudienceSignals from './components/AudienceSignals';
-import { useLanguage } from './contexts/LanguageContext';
-import { Globe } from 'lucide-react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
+import {Monitor,Users,Activity,Radio,Video,Lock,LogOut,MessageCircle,Music,Globe,Bell,Check,ArrowRight,Gift,Mic,Headphones,Shield} from 'lucide-react';
+import {useLanguage} from './contexts/LanguageContext';
+import {EventSession} from './services/session26.js';
+import {appendLog,initialShow,loadShow,STORAGE_KEY,applyShow,scheduleView,channelsFor,unlock} from './services/show26.js';
+import {Schedule26,Log26} from './components/Show26.jsx';
+import {MediaDesk} from './components/Media26.jsx';
+import './styles26.css';
 
-const App: React.FC = () => {
-  const { language, setLanguage, t } = useLanguage();
-  const [isAssistantMode, setIsAssistantMode] = useState(() => {
-    const saved = localStorage.getItem('is_assistant_mode');
-    return saved === 'true';
-  });
+const navs=[['operations',Monitor,'Operations','Operações'],['staff',Users,'Staff','Equipa'],['audience',Activity,'Audience','Público']] as const;
+const channelTitles:Record<string,string>={'operator-diana':'Operator · Diana','operator-carolina':'Operator · Carolina','diana-carolina':'Diana · Carolina','all-staff':'Operator · Diana · Carolina'};
+const moods=[['quiet','Quiet / low energy','Silêncio / pouca energia'],['calm','Calm','Calmo'],['happy','Happy','Feliz'],['excited','Excited','Animado'],['break','Need a break','Precisam de pausa'],['ready','Ready for a show','Prontos para espetáculo']];
+const getRoute=()=>{const r=location.hash.slice(1).split('?')[0];return ['operations','staff','audience'].includes(r)?r:'operations'};
+const getRoom=()=>new URLSearchParams(location.hash.split('?')[1]||'').get('room')||'';
+const parseRoom=(s:string)=>{const m=s.trim().match(/npcc26-[a-f0-9]{32}/i);return m?.[0].toLowerCase()||''};
+const roleNames:Record<string,string>={operator:'Operator',Diana:'Diana',Carolina:'Carolina',Guest:'Guest',Audience:'Audience'};
+const emptyView:any={role:null,room:'',state:'idle',error:'',devices:[],approved:false,label:'',messages:[],announcements:[],signals:[],schedule:null,incoming:[],camera:null,voice:false,targets:'all'};
+const safeError=(e:unknown)=>e instanceof Error?e.message:String(e);
+function saveDownload(name:string,data:unknown){const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 
-  useEffect(() => {
-    localStorage.setItem('is_assistant_mode', String(isAssistantMode));
-  }, [isAssistantMode]);
+export default function App(){
+ const {language,setLanguage}=useLanguage();const pt=language==='pt';const tr=(a:string,b:string)=>pt?b:a;
+ const [page,setPage]=useState(getRoute),[pin,setPin]=useState(''),[unlocked,setUnlocked]=useState(()=>sessionStorage.getItem('npcc26-unlocked')==='yes'),[show,setShow]=useState(loadShow),[view,setView]=useState<any>(emptyView),[notice,setNotice]=useState<any>(null),[error,setError]=useState(''),[profile,setProfile]=useState(()=>localStorage.getItem('npcc26-profile')||''),[room,setRoom]=useState(getRoom),[alerts,setAlerts]=useState(()=>typeof Notification!=='undefined'&&Notification.permission==='granted'),[alertFile,setAlertFile]=useState(''),[headphones,setHeadphones]=useState(false);
+ const showRef=useRef(show),session=useRef<any>(null),alertAudio=useRef<HTMLAudioElement|null>(null),alertUrl=useRef(''),noticeRef=useRef<any>(null);
+ const commitShow=useCallback((s:any)=>{showRef.current=s;setShow(s);try{localStorage.setItem(STORAGE_KEY,JSON.stringify(s))}catch{};session.current?.setSchedule(scheduleView(s))},[]);
+ const log=useCallback((type:string,detail:string)=>{commitShow(appendLog(showRef.current,type,detail))},[commitShow]);
+ const onNotice=useCallback((n:any)=>{
+  setNotice(n);noticeRef.current=n;
+  if(alertAudio.current){const a=alertAudio.current;a.volume=.2;a.currentTime=0;a.play().catch(()=>{})}
+  if(typeof Notification!=='undefined'&&Notification.permission==='granted'&&document.visibilityState==='hidden'){
+    const opts={body:'Open North Pole Command Center to read the update.',tag:'npcc26-'+(n.urgent?'urgent':'message'),silent:false};
+    if('serviceWorker' in navigator)navigator.serviceWorker.getRegistration().then(r=>r?.showNotification('North Pole Command Center',opts)).catch(()=>{});
+  }
+ },[]);
+ if(!session.current)session.current=new EventSession(setView,log,onNotice);
+ const bus=session.current;
+ useEffect(()=>{document.documentElement.lang=language},[language]);
+ useEffect(()=>{const fn=()=>{setPage(getRoute());const r=getRoom();if(r)setRoom(r)};window.addEventListener('hashchange',fn);if('serviceWorker' in navigator&&import.meta.env.PROD)navigator.serviceWorker.register('/sw.js').catch(()=>{});return()=>{window.removeEventListener('hashchange',fn);bus.close();if(alertUrl.current)URL.revokeObjectURL(alertUrl.current)}},[]);
+ function nav(id:string){setPage(id);location.hash=id;setError('')}
+ function doAction(a:any){try{commitShow(applyShow(showRef.current,a));setError('');return true}catch(e){setError(safeError(e));return false}}
+ function login(e:React.FormEvent){e.preventDefault();if(unlock(pin)){setUnlocked(true);sessionStorage.setItem('npcc26-unlocked','yes');setPin('');setError('')}else{setError(tr('Incorrect PIN.','PIN incorreto.'))}}
+ function logout(){bus.close();setUnlocked(false);sessionStorage.removeItem('npcc26-unlocked');setHeadphones(false);setNotice(null)}
+ function startHost(){if(view.role&&view.role!=='operator'){setError(tr('Leave the current participant session first.','Saia primeiro da sessão atual.'));return}bus.startHost();bus.setSchedule(scheduleView(showRef.current));log('session','Started')}
+ function join(role:string){try{if(view.role==='operator')throw Error(tr('End the hosted session before joining as a participant.','Termine a sessão de operador antes de entrar como participante.'));const r=parseRoom(room);if(!r)throw Error(tr('Enter the operator’s session code.','Introduza o código do operador.'));bus.join(role,r);setError('');setNotice(null);setHeadphones(false)}catch(e){setError(safeError(e))}}
+ function changeProfile(p:string){if(view.role&&view.role!=='operator')bus.close();setProfile(p);localStorage.setItem('npcc26-profile',p);setNotice(null);setHeadphones(false)}
+ const safeAsync=async(fn:()=>Promise<any>)=>{try{await fn();setError('')}catch(e){setError(safeError(e))}};
+ async function enableAlerts(){try{if(!('Notification' in window))throw Error(tr('Notifications unavailable here. On iOS, add this website to Home Screen first.','Notificações indisponíveis. No iOS, adicione o site ao ecrã principal.'));const result=await Notification.requestPermission();setAlerts(result==='granted');if(result!=='granted')setError(tr('Notifications not permitted. In-app messages still work.','Notificações não permitidas. As mensagens na aplicação continuam disponíveis.'));}catch(e){setError(safeError(e))}}
+ function importAlert(e:React.ChangeEvent<HTMLInputElement>){const f=e.target.files?.[0];if(!f)return;alertAudio.current?.pause();if(alertUrl.current)URL.revokeObjectURL(alertUrl.current);alertUrl.current=URL.createObjectURL(f);const a=new Audio(alertUrl.current);a.volume=.2;alertAudio.current=a;setAlertFile(f.name)}
+ function dismissNotice(){if(notice?.requireAck&&notice.id)bus.acknowledge(notice.id);setNotice(null);noticeRef.current=null}
+ const hosting=view.role==='operator';const isStaff=['Diana','Carolina','Guest'].includes(view.role);const audience=view.role==='Audience';
+ const invite=(tab:string)=>location.origin+location.pathname+'#'+tab+'?room='+view.room;
+ const copy=async(s:string)=>{try{await navigator.clipboard.writeText(s);setError(tr('Link copied.','Ligação copiada.'))}catch{setError(tr('Copy the displayed code manually.','Copie o código apresentado manualmente.'))}};
+ const leave=()=>{bus.close();setNotice(null);setHeadphones(false);setError('')};
+ const handleReset=()=>{if(confirm(tr('Reset the local programme and log? Export first if needed.','Repor o programa e registo locais? Exporte primeiro, se necessário.')))commitShow(initialShow())};
 
-  const toggleLanguage = () => {
-    setLanguage(language === 'en' ? 'pt' : 'en');
-  };
-
-  return (
-    <div className="min-h-screen text-white relative selection:bg-red-500/30 selection:text-white">
-      {/* Dynamic Backgrounds */}
-      <div className="fixed inset-0 bg-gradient-to-b from-[#0f0505] via-[#2a0a0a] to-[#0f0505] z-[-2]"></div>
-      
-      {/* Decorative Lights / Glows */}
-      <div className="fixed top-0 left-1/4 w-[500px] h-[500px] bg-red-600/10 rounded-full blur-[100px] z-[-1]"></div>
-      <div className="fixed bottom-0 right-1/4 w-[500px] h-[500px] bg-green-600/10 rounded-full blur-[100px] z-[-1]"></div>
-
-      <Snowfall />
-
-      <div className={`relative container mx-auto px-4 py-8 lg:py-12 ${isAssistantMode ? 'h-screen overflow-hidden' : ''}`}>
-        {/* Header - Hidden in Assistant Mode */}
-        {!isAssistantMode && (
-          <header className="mb-12 text-center relative">
-            <div className="inline-block relative">
-              <div>
-                <h1 className="text-4xl md:text-6xl font-cinzel font-black tracking-wider drop-shadow-[0_2px_10px_rgba(234,179,8,0.5)]">
-                  <span className="text-transparent bg-clip-text bg-gradient-to-r from-yellow-200 via-yellow-400 to-yellow-200">
-                    {t('appTitle')}
-                  </span>
-                </h1>
-              </div>
-            </div>
-            <p className="text-red-200/60 font-lato mt-4 tracking-[0.2em] text-sm uppercase">{t('appSubtitle')}</p>
-            <div className="h-px w-32 bg-gradient-to-r from-transparent via-yellow-500/50 to-transparent mx-auto mt-6"></div>
-          </header>
-        )}
-
-        {/* Bento Grid Layout */}
-        <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8 max-w-7xl mx-auto ${isAssistantMode ? 'h-full block' : ''}`}>
-          
-          {/* Main Live Feed Feature */}
-          <div className={`${isAssistantMode ? 'fixed inset-0 z-50 p-0 m-0' : 'lg:col-span-1 h-full'}`}>
-             <BilingualAnnouncer 
-                isAssistantMode={isAssistantMode} 
-                onToggleAssistantMode={() => setIsAssistantMode(!isAssistantMode)} 
-             />
-          </div>
-
-          {/* Other Components - Hidden in Assistant Mode */}
-          {!isAssistantMode && (
-            <>
-              {/* Event Status */}
-              <div className="lg:col-span-1 h-full">
-                <EventTracker />
-              </div>
-
-              {/* Santa Countdown */}
-              <div className="lg:col-span-1 h-full">
-                <SantaCountdown />
-              </div>
-
-              {/* Camera Monitor - Spans Full Width */}
-              <CameraMonitor />
-
-              {/* NEW: Audience Signals */}
-              <div className="md:col-span-2 lg:col-span-3">
-                <AudienceSignals />
-              </div>
-
-              {/* Hierarchy Terminal */}
-              <div className="md:col-span-2 lg:col-span-3">
-                <HierarchyTerminal />
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Footer - Hidden in Assistant Mode */}
-        {!isAssistantMode && (
-          <footer className="mt-16 text-center text-white/20 text-xs font-mono">
-            <p>{t('footerDesign')}</p>
-            <p>{t('footerCopy')}</p>
-          </footer>
-        )}
-      </div>
-
-      {/* Language Toggle Fixed Bottom Right */}
-      <button
-        onClick={toggleLanguage}
-        className="fixed bottom-6 right-6 z-[60] flex items-center gap-2 px-4 py-3 bg-black/80 backdrop-blur-xl border border-white/10 rounded-full shadow-2xl hover:bg-white/10 hover:border-white/20 transition-all group"
-      >
-        <Globe className={`w-5 h-5 ${language === 'pt' ? 'text-green-400' : 'text-blue-400'}`} />
-        <span className="font-bold font-mono text-sm">
-            {language === 'en' ? 'EN' : 'PT'}
-        </span>
-        <div className="w-px h-4 bg-white/20 mx-1"></div>
-        <img 
-            src={language === 'en' 
-                ? "https://upload.wikimedia.org/wikipedia/en/a/a4/Flag_of_the_United_States.svg" 
-                : "https://upload.wikimedia.org/wikipedia/commons/5/5c/Flag_of_Portugal.svg"
-            } 
-            alt="Flag"
-            className="w-6 h-4 rounded-sm object-cover opacity-80 group-hover:opacity-100 transition-opacity"
-        />
-      </button>
-
-    </div>
-  );
-};
-
-export default App;
+ return <div className="np-app">
+  <a className="np-skip" href="#np-main">{tr('Skip to content','Saltar para conteúdo')}</a>
+  <aside className="np-nav"><div className="np-brand"><span className="np-ornament">✦</span><strong>North Pole<br/>Command Center</strong><small>Christmas 2026</small></div><nav aria-label={tr('Main navigation','Navegação principal')}>{navs.map(([id,Icon,en,p])=><button key={id} onClick={()=>nav(id)} aria-current={page===id?'page':undefined} className={page===id?'selected':''}><Icon size={24} aria-hidden="true"/><span>{pt?p:en}</span></button>)}</nav><div className="np-nav-bottom"><button onClick={()=>setLanguage(pt?'en':'pt')} aria-label={tr('Switch language','Mudar idioma')}><Globe size={18}/>{pt?'PT':'EN'}</button><small>NPCC / 2026</small></div></aside>
+  <main id="np-main" className="np-main"><header className="np-masthead"><div><span className="np-kicker">North Pole Command Center · 2026</span><h1>{page==='operations'?tr('Operations','Operações'):page==='staff'?tr('Staff','Equipa'):tr('Audience','Público')}</h1></div><div className="np-header-controls"><button className="np-lang" onClick={()=>setLanguage(pt?'en':'pt')}><Globe size={17}/>{pt?'PT':'EN'}</button>{unlocked&&page==='operations'&&<button onClick={logout}><Lock size={16}/>{tr('Lock','Bloquear')}</button>}</div></header>
+   <div className="np-status" role="status">{error||view.error}</div>
+   {page==='operations'&&!unlocked&&<section className="np-panel np-lock"><div className="np-lock-icon"><Lock size={30}/></div><h2>{tr('Operator access','Acesso do operador')}</h2><p>{tr('Enter the six-digit operations PIN. This is a convenience lock, not secure authentication.','Introduza o PIN de seis dígitos. Este bloqueio é apenas uma conveniência, não autenticação segura.')}</p><form onSubmit={login}><label>{tr('Operations PIN','PIN de operações')}<input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={pin} onChange={e=>setPin(e.target.value)} autoComplete="off" required/></label><button className="np-gold" type="submit">{tr('Unlock operations','Desbloquear operações')}<ArrowRight size={17}/></button></form></section>}
+   {unlocked&&<div hidden={page!=='operations'} className="np-operations">
+    <section className="np-panel np-session"><div className="np-heading"><div><span className="np-kicker">{tr('Private event connection','Ligação privada do evento')}</span><h2>{tr('Event session','Sessão do evento')}</h2></div><span className={'np-chip '+(hosting&&view.state==='online'?'np-live':'')}>{hosting?view.state:tr('Not hosting','Inativa')}</span></div>
+    {!hosting?<button className="np-gold" onClick={startHost}>{tr('Start event session','Iniciar sessão do evento')}</button>:<><p className="np-muted">{tr('Keep this laptop page open. Only approve devices you recognise. Share invite links privately.','Mantenha esta página aberta. Aprove apenas dispositivos que reconhece. Partilhe as ligações em privado.')}</p><div className="np-row"><button onClick={()=>copy(invite('staff'))}>{tr('Copy staff invitation','Copiar convite da equipa')}</button><button onClick={()=>copy(invite('audience'))}>{tr('Copy audience invitation','Copiar convite do público')}</button><button className="np-danger" onClick={()=>{if(confirm(tr('End connections for everyone?','Terminar ligações de todos?')))leave()}}>{tr('End session','Terminar sessão')}</button></div><details><summary>{tr('Session code','Código da sessão')}</summary><code className="np-wrap">{view.room}</code></details></>}
+    <div className="np-device-list">{view.devices.map((d:any)=><div key={d.id} className="np-device"><div><strong>{d.label}</strong><small>{d.role} · {d.status}</small></div>{d.status==='pending'?<div className="np-row"><button className="np-gold" onClick={()=>bus.approve(d.id,true)}>{tr('Approve','Aprovar')}</button><button onClick={()=>bus.approve(d.id,false)}>{tr('Reject','Rejeitar')}</button></div>:<button onClick={()=>bus.removeDevice(d.id)}>{tr('Disconnect','Desligar')}</button>}</div>)}</div></section>
+    <div className="np-op-grid"><div className="np-stack"><Schedule26 show={show} dispatch={doAction} pt={pt}/><MediaDesk pt={pt} onLog={log}/><Log26 show={show} pt={pt} reset={handleReset} exportLog={()=>saveDownload('NPCC-2026-log.json',{show:showRef.current,operatorMessages:view.messages,announcements:view.announcements})}/><Hierarchy pt={pt}/></div><div className="np-stack np-monitor-stack">
+     <CameraWall view={view} pt={pt}/>
+     <section className="np-panel"><div className="np-heading"><h2>{tr('Voice desk','Comunicação por voz')}</h2><Radio size={21}/></div><p className="np-muted">{tr('Staff voice is separate from public music. Activate only when needed.','A voz da equipa é independente da música pública. Ative apenas quando necessário.')}</p><label>{tr('Recipients','Destinatários')}<select value={view.targets||'all'} onChange={e=>bus.setTargets(e.target.value)}><option value="all">{tr('All approved receivers','Todos os recetores aprovados')}</option><option value="staff">Diana + Carolina</option>{view.devices.filter((d:any)=>d.status==='approved'&&d.role!=='Audience').map((d:any)=><option value={d.id} key={d.id}>{d.label}</option>)}</select></label><button disabled={!hosting||view.state!=='online'} className={view.voice?'np-danger':'np-gold'} onClick={()=>view.voice?bus.stop('voice'):safeAsync(()=>bus.startVoice())}>{view.voice?tr('Stop private microphone','Desligar microfone privado'):tr('Start private microphone','Ligar microfone privado')}</button><VoicePlayers streams={view.incoming.filter((x:any)=>x.kind==='voice-up')} pt={pt} operator/></section>
+     <ChatBox bus={bus} view={view} pt={pt} role="operator" disabled={!hosting}/>
+     <section className="np-panel"><div className="np-heading"><h2>{tr('Audience signals','Sinais do público')}</h2><Activity size={21}/></div>{!view.signals.length&&<p className="np-muted">{tr('No signals received.','Sem sinais recebidos.')}</p>}{view.signals.slice().reverse().map((s:any)=><div className="np-device" key={s.id}><div><strong>{moods.find(m=>m[0]===s.mood)?.[pt?2:1]||s.mood}</strong><small>{new Date(s.time).toLocaleTimeString()} · {s.seen?tr('Seen','Visto'):tr('New','Novo')}</small></div><button disabled={s.seen} onClick={()=>bus.seen(s.id)}>{tr('Acknowledge','Confirmar')}</button></div>)}</section>
+    </div></div>
+   </div>}
+   {page==='staff'&&<div className="np-stack"><section className="np-panel"><div className="np-heading"><h2>{tr('Choose your profile','Escolha o perfil')}</h2><Users size={22}/></div><div className="np-profile-grid">{['Diana','Carolina','Guest'].map((p,i)=><button disabled={hosting} key={p} onClick={()=>changeProfile(p)} className={'np-profile '+(profile===p?'np-profile-selected':'')}><span className={'np-avatar a'+i}>{p==='Guest'?'✦':p[0]}</span><strong>{p==='Guest'?tr('Guest','Convidado'):p}</strong><small>{p==='Guest'?tr('Camera / announcements','Câmara / avisos'):tr('Performer','Artista')}</small></button>)}</div>{profile&&<p className="np-muted">{tr('Selected profile','Perfil selecionado')}: {profile}. {tr('You can change it at any time.','Pode alterá-lo a qualquer momento.')}</p>}<JoinBox tr={tr} room={room} setRoom={setRoom} view={view} joined={isStaff} disabled={!profile||hosting} onJoin={()=>join(profile)} onLeave={leave}/></section>
+    {isStaff&&view.approved&&<><section className="np-panel"><div className="np-heading"><h2>{tr('Audio receiver','Recetor de áudio')}</h2><Headphones size={23}/></div><label className="np-inline"><input type="checkbox" checked={headphones} onChange={e=>setHeadphones(e.target.checked)}/>{tr('My headphones are connected and tested','Os meus auscultadores estão ligados e testados')}</label><VoicePlayers streams={view.incoming.filter((x:any)=>x.kind==='voice-down')} pt={pt} enabled={headphones}/>{profile!=='Guest'&&<button disabled={!headphones} className={view.voice?'np-danger':'np-secondary'} onClick={()=>view.voice?bus.stop('voice'):safeAsync(()=>bus.startVoice())}>{view.voice?tr('Stop talkback','Desligar resposta por voz'):tr('Start talkback','Ligar resposta por voz')}</button>}<p className="np-muted">{tr('If the earbuds disconnect, stop listening; some phones switch audio to their speaker.','Se os auscultadores se desligarem, pare de ouvir; alguns telemóveis mudam para a coluna.')}</p></section>
+    <StaffCamera bus={bus} view={view} pt={pt} safeAsync={safeAsync}/>
+    <section className="np-panel"><div className="np-heading"><h2>{tr('Alerts','Notificações')}</h2><Bell size={21}/></div><button onClick={enableAlerts}>{alerts?tr('Notifications enabled','Notificações ativadas'):tr('Allow notifications','Permitir notificações')}</button><p className="np-muted">{tr('In-app alerts and browser notifications require an open connected page. Home Screen installation does not guarantee background delivery.','Os avisos e notificações exigem uma página aberta e ligada. A instalação no ecrã principal não garante receção em segundo plano.')}</p><label className="np-upload">{tr('Import a recorded alert sound','Importar som de aviso gravado')}<input type="file" accept="audio/*" onChange={importAlert}/></label><button disabled={!alertFile||!headphones} onClick={()=>{alertAudio.current?.play().catch(e=>setError(String(e)))}}>{tr('Test alert quietly','Testar aviso a baixo volume')}</button><p className="np-muted">{alertFile||tr('No alert sound loaded. Visual alerts remain available.','Sem som carregado. Os avisos visuais continuam disponíveis.')}</p></section>
+    {profile!=='Guest'&&<><ChatBox bus={bus} view={view} pt={pt} role={profile}/><Schedule26 show={view.schedule} pt={pt} readOnly/></>}
+    <section className="np-panel"><h2>{tr('Announcements','Avisos')}</h2>{view.announcements.length?view.announcements.slice().reverse().map((m:any)=><div className="np-message" key={m.id}><strong>{m.urgent?tr('Urgent','Urgente'):tr('Operator','Operador')}</strong><p>{m.text}</p></div>):<p className="np-muted">{tr('No announcements.','Sem avisos.')}</p>}</section></>}
+   </div>}
+   {page==='audience'&&<div className="np-stack np-audience"><section className="np-panel"><div className="np-heading"><h2>{tr('Audience feedback','Feedback do público')}</h2><Activity size={24}/></div><p>{tr('For the designated audience observer. Signals inform the operator; they never change the programme automatically.','Para a pessoa responsável pelo público. Os sinais informam o operador; nunca alteram automaticamente o programa.')}</p><JoinBox tr={tr} room={room} setRoom={setRoom} view={view} joined={audience} disabled={hosting} onJoin={()=>join('Audience')} onLeave={leave}/>{audience&&view.approved&&<><div className="np-moods">{moods.map(m=><button key={m[0]} onClick={()=>bus.signal(m[0])}>{pt?m[2]:m[1]}</button>)}</div>{view.signals.slice().reverse().map((s:any)=><div className="np-device" key={s.id}><strong>{moods.find(m=>m[0]===s.mood)?.[pt?2:1]}</strong><span>{s.seen?tr('Operator acknowledged','Operador confirmou'):tr('Sent · awaiting acknowledgement','Enviado · a aguardar confirmação')}</span></div>)}</>}</section></div>}
+   <footer>North Pole Command Center <span>✦</span> Christmas 2026</footer>
+  </main>
+  {notice&&view.approved&&view.role!=='operator'&&<div className={notice.urgent?'np-emergency':'np-notice'} role={notice.urgent?'alertdialog':'status'} aria-label={tr('Incoming message','Mensagem recebida')}><div><span className="np-kicker">{notice.urgent?tr('Urgent instruction','Instrução urgente'):tr('New message','Nova mensagem')}</span><h3>{notice.text}</h3><button className="np-gold" onClick={dismissNotice}>{notice.requireAck?tr('Acknowledge','Confirmar'):tr('Dismiss','Fechar')}</button></div></div>}
+ </div>
+}
+function JoinBox({tr,room,setRoom,view,joined,disabled,onJoin,onLeave}:any){return <div className="np-join">{joined?<><span className="np-chip">{view.state} {view.label?'· '+view.label:''}</span><p className="np-muted">{view.state==='pending'?tr('Waiting for operator approval.','A aguardar aprovação do operador.'):view.state==='disconnected'?tr('Disconnected. Leave and rejoin with the invitation.','Desligado. Saia e volte a entrar com o convite.'):''}</p><button onClick={onLeave}>{tr('Leave / reconnect','Sair / voltar a ligar')}</button></>:<><label>{tr('Private session link or code','Ligação ou código da sessão privada')}<input type="text" value={room} onChange={e=>setRoom(e.target.value)} autoComplete="off" spellCheck={false}/></label><button className="np-gold" disabled={disabled||!parseRoom(room)} onClick={onJoin}>{tr('Join event','Entrar no evento')}</button></>}</div>}
+function CameraWall({view,pt}:any){const feeds=view.incoming.filter((x:any)=>x.kind==='camera');return <section className="np-panel np-camera-wall"><div className="np-heading"><h2>{pt?'Câmaras':'Camera wall'}</h2><span className="np-chip">{feeds.length} LIVE</span></div>{!feeds.length&&<div className="np-empty-camera"><Video size={30}/><p>{pt?'As câmaras aprovadas aparecem aqui.':'Approved cameras appear here.'}</p></div>}<div className="np-camera-grid">{feeds.map((f:any)=><div key={f.id}><StreamVideo stream={f.stream}/><strong>{f.label}</strong><span className="np-live-dot"/> <small>{pt?'Direto':'Live'}</small></div>)}</div><p className="np-muted">{pt?'Só vídeo. Sem gravação automática.':'Video only. No automatic recording.'}</p></section>}
+function StreamVideo({stream,local=false}:any){const ref=useRef<HTMLVideoElement>(null);useEffect(()=>{const v=ref.current;if(v){v.srcObject=stream;v.play().catch(()=>{})}return()=>{if(v)v.srcObject=null}},[stream]);return <video ref={ref} autoPlay muted playsInline aria-label={local?'Local camera preview':'Live camera feed'} onDoubleClick={()=>ref.current?.requestFullscreen?.().catch(()=>{})}/>}
+function StaffCamera({bus,view,pt,safeAsync}:any){const [facing,setFacing]=useState('environment'),[quality,setQuality]=useState('balanced'),[consent,setConsent]=useState(false);const tr=(a:string,b:string)=>pt?b:a;return <section className="np-panel"><div className="np-heading"><h2>{tr('Camera','Câmara')} · {view.label}</h2><Video size={22}/></div>{view.camera?<><StreamVideo stream={view.camera} local/><p className="np-live">{tr('Camera on · visible live preview','Câmara ligada · pré-visualização visível')}</p><button className="np-danger" onClick={()=>bus.stop('camera')}>{tr('Stop camera','Desligar câmara')}</button></>:<><label className="np-inline"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>{tr('Everyone in view knows and agrees to this live camera.','Todas as pessoas visíveis sabem e concordam com esta câmara em direto.')}</label><div className="np-row"><label>{tr('Lens','Lente')}<select value={facing} onChange={e=>setFacing(e.target.value)}><option value="environment">{tr('Rear','Traseira')}</option><option value="user">{tr('Front','Frontal')}</option></select></label><label>{tr('Requested quality','Qualidade pretendida')}<select value={quality} onChange={e=>setQuality(e.target.value)}><option value="balanced">720p</option><option value="high">1080p</option></select></label></div><button className="np-secondary" disabled={!consent} onClick={()=>safeAsync(()=>bus.startCamera(facing,quality))}>{tr('Start camera','Ligar câmara')}</button></>}</section>}
+function VoicePlayers({streams,pt,enabled=true,operator=false}:any){const [sink,setSink]=useState(''),[outputs,setOutputs]=useState<MediaDeviceInfo[]>([]),[err,setErr]=useState('');const [safe,setSafe]=useState(false);const tr=(a:string,b:string)=>pt?b:a;async function choose(){try{const media=navigator.mediaDevices as any;if(media.selectAudioOutput){const d=await media.selectAudioOutput();setSink(d.deviceId);setSafe(false)}setOutputs((await media.enumerateDevices()).filter((d:MediaDeviceInfo)=>d.kind==='audiooutput'&&d.deviceId))}catch(e){setErr(String(e))}}return <div className="np-voices">{operator&&<><button onClick={choose}>{tr('Choose private listening output','Escolher saída de escuta privada')}</button><label>{tr('Private output (not public speaker)','Saída privada (não a coluna pública)')}<select value={sink} onChange={e=>{setSink(e.target.value);setSafe(false)}}><option value="">{tr('Select output…','Escolher saída…')}</option>{outputs.filter(d=>d.deviceId!=='default').map(d=><option key={d.deviceId} value={d.deviceId}>{d.label||d.deviceId.slice(0,8)}</option>)}</select></label><label className="np-inline"><input type="checkbox" checked={safe} disabled={!sink} onChange={e=>setSafe(e.target.checked)}/>{tr('I tested that this is a private output','Testei que esta saída é privada')}</label></>}<p className="np-muted">{streams.length?tr('Incoming voice channels','Canais de voz recebidos')+': '+streams.length:tr('Waiting for voice connection.','A aguardar ligação de voz.')}</p>{streams.map((s:any)=><RemoteAudio key={s.id} stream={s.stream} label={s.label} enabled={enabled&&(!operator||safe&&!!sink)} sink={operator?sink:null} onError={setErr}/>)}<small role="status">{err}</small></div>}
+function RemoteAudio({stream,label,enabled,sink,onError}:any){const ref=useRef<HTMLAudioElement>(null);useEffect(()=>{const a=ref.current as any;if(!a)return;let cancelled=false;a.pause();a.muted=true;a.srcObject=stream;a.volume=.4;(async()=>{if(!enabled)return;try{if(sink){if(!a.setSinkId)throw Error('Private output selection unsupported.');await a.setSinkId(sink)}if(cancelled)return;a.muted=false;await a.play()}catch(e){a.muted=true;onError(String(e))}})();return()=>{cancelled=true;a.pause();a.muted=true;a.srcObject=null}},[stream,enabled,sink]);return <div><small>{label} · {enabled?'Audio enabled':'Muted'}</small><audio ref={ref} playsInline/></div>}
+function ChatBox({bus,view,pt,role,disabled=false}:any){const tr=(a:string,b:string)=>pt?b:a;const rooms=channelsFor(role);const [channel,setChannel]=useState(rooms[0]||''),[message,setMessage]=useState(''),[urgent,setUrgent]=useState(false),[ack,setAck]=useState(false),[ann,setAnn]=useState(''),[target,setTarget]=useState('all'),[annUrgent,setAnnUrgent]=useState(false);const selected=rooms.includes(channel)?channel:rooms[0];const connected=!!view.approved&&!disabled;
+ function send(e:React.FormEvent){e.preventDefault();if(bus.message(selected,message,{urgent,requireAck:ack})){setMessage('');setUrgent(false);setAck(false)}}
+ return <section className="np-panel"><div className="np-heading"><h2>{tr('Staff communications','Comunicações da equipa')}</h2><MessageCircle size={21}/></div><div className="np-channels">{rooms.map(c=><button key={c} className={selected===c?'np-selected':''} onClick={()=>setChannel(c)}>{channelTitles[c]}</button>)}</div><div className="np-chat" aria-live="polite">{view.messages.filter((m:any)=>m.channel===selected).map((m:any)=><article className={'np-message '+(m.from===role?'mine':'')} key={m.id}><strong>{roleNames[m.from]||m.from} {m.urgent?' · URGENT':''}</strong><small>{new Date(m.time).toLocaleTimeString()}</small><p>{m.text}</p>{m.requireAck&&<div className="np-row"><small>{tr('Acknowledged','Confirmado')}: {m.acks.join(', ')||'—'}</small>{m.from!==role&&!m.acks.includes(role)&&<button onClick={()=>bus.acknowledge(m.id)}>{tr('Acknowledge','Confirmar')}</button>}</div>}</article>)}</div><form onSubmit={send}><label>{tr('Message','Mensagem')}<textarea value={message} maxLength={500} onChange={e=>setMessage(e.target.value)} rows={2}/></label>{role==='operator'&&<div className="np-row"><label className="np-inline"><input type="checkbox" checked={urgent} onChange={e=>setUrgent(e.target.checked)}/>{tr('Urgent full-screen alert','Aviso urgente no ecrã inteiro')}</label><label className="np-inline"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>{tr('Require acknowledgement','Pedir confirmação')}</label></div>}<button className="np-gold" disabled={!connected||!message.trim()}>{tr('Send message','Enviar mensagem')}</button></form>{role==='operator'&&<form className="np-edit" onSubmit={e=>{e.preventDefault();bus.announce(ann,target,annUrgent);setAnn('');setAnnUrgent(false)}}><h3>{tr('Device announcement / ping','Aviso / sinal aos dispositivos')}</h3><label>{tr('Recipient','Destinatário')}<select value={target} onChange={e=>setTarget(e.target.value)}><option value="all">{tr('All approved staff and guests','Toda a equipa e convidados aprovados')}</option>{view.devices.filter((d:any)=>d.role!=='Audience'&&d.status==='approved').map((d:any)=><option key={d.id} value={d.id}>{d.label}</option>)}</select></label><label>{tr('Announcement','Aviso')}<input maxLength={500} value={ann} onChange={e=>setAnn(e.target.value)}/></label><label className="np-inline"><input type="checkbox" checked={annUrgent} onChange={e=>setAnnUrgent(e.target.checked)}/>{tr('Urgent','Urgente')}</label><button disabled={!connected||!ann.trim()}>{tr('Send announcement','Enviar aviso')}</button></form>}</section>}
+function Hierarchy({pt}:any){const rows=[['Operator',pt?'Direção e controlo':'Direction and control'],['Diana',pt?'Equipa de atuação':'Performance team'],['Carolina',pt?'Equipa de atuação':'Performance team'],['Parents',pt?'Operações e refeições':'Operations and catering']];return <section className="np-panel"><h2>{pt?'Hierarquia':'Hierarchy terminal'}</h2>{rows.map(([name,desc])=><div className="np-device" key={name}><strong>{name}</strong><span>{desc}</span></div>)}</section>}
