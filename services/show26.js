@@ -8,6 +8,7 @@ export const groups = {
 };
 export const channelsFor = role => Object.keys(groups).filter(k=>groups[k].includes(role));
 export const canChat = (role, channel) => Object.hasOwn(groups,channel) && groups[channel].includes(role);
+export const voiceTarget = (target,d) => d.status==='approved'&&d.role!=='Audience'&&(target==='all'||(target==='staff'&&['Diana','Carolina'].includes(d.role))||target===d.id);
 export const validRole = role => ['Diana','Carolina','Guest','Audience'].includes(role);
 export const unlock = pin => typeof pin==='string' && pin==='547700'; // Convenience lock only; not authentication.
 const event = (id,en,pt,time,optional=false,after=null) => ({id,en,pt,time,optional,after,status:'upcoming',start:null,end:null,elapsed:0,resume:null});
@@ -29,7 +30,10 @@ export function elapsed(e,now=Date.now()){
   return Math.max(0,(e.elapsed||0)+(e.status==='running'&&e.resume!=null?now-e.resume:0));
 }
 export function nextEvent(state){
-  return state.events.find(e=>e.id!==state.activeId&&['upcoming','postponed'].includes(e.status)&&(!e.after||terminal(state.events.find(x=>x.id===e.after)?.status)));
+  const candidates=state.events.filter(e=>e.id!==state.activeId&&['upcoming','postponed'].includes(e.status)&&(!e.after||state.events.find(x=>x.id===e.after)?.status==='completed'));
+  const gift=candidates.find(e=>e.id==='gifts');
+  if(gift&&state.events.find(e=>e.id==='theatre')?.status==='completed')return gift;
+  return candidates.find(e=>e.status==='upcoming')||candidates[0];
 }
 export function applyShow(state,action,now=Date.now()){
   const copy={...state,events:state.events.map(e=>({...e})),log:[...state.log]};
@@ -39,7 +43,8 @@ export function applyShow(state,action,now=Date.now()){
   switch(action.type){
     case 'start':
       if(!e||!['upcoming','postponed'].includes(e.status)||active||copy.standby) throw Error('Finish or resume the active event first.');
-      if(e.after&&!terminal(copy.events.find(x=>x.id===e.after)?.status)) throw Error('Complete or skip the preceding event first.');
+      if(e.after&&copy.events.find(x=>x.id===e.after)?.status!=='completed') throw Error('Complete the preceding event first.');
+      if(e.id!=='gifts'&&copy.events.find(x=>x.id==='theatre')?.status==='completed'&&['upcoming','postponed'].includes(copy.events.find(x=>x.id==='gifts')?.status))throw Error('Santa and gifts follow the completed theatre finale.');
       Object.assign(e,{status:'running',start:now,resume:now,end:null,elapsed:0});copy.activeId=e.id;detail=e.en;break;
     case 'finish':
       if(!e||e.id!==copy.activeId||!['running','paused'].includes(e.status))throw Error('This event is not active.');
@@ -55,6 +60,7 @@ export function applyShow(state,action,now=Date.now()){
     case 'skip':
     case 'postpone':
       if(!e||!['upcoming','postponed'].includes(e.status))throw Error('Only upcoming events can be changed.');
+      if(e.id==='theatre'||e.id==='gifts'){if(action.type==='skip')throw Error('The theatre and gifts are required activities.');}
       e.status=action.type==='skip'?'skipped':'postponed';detail=e.en;break;
     case 'restore':
       if(!e||!['skipped','postponed'].includes(e.status))throw Error('This event cannot be restored.');

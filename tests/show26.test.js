@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {initialShow,applyShow,elapsed,canChat,channelsFor,unlock,groups} from '../services/show26.js';
+import {initialShow,applyShow,elapsed,canChat,channelsFor,unlock,groups,nextEvent,voiceTarget} from '../services/show26.js';
 const start=(s,id,t)=>applyShow(s,{type:'start',id},t);
 test('start, standby, resume, finish record actual active duration',()=>{
  let s=start(initialShow(),'arrival',1000);
@@ -40,3 +40,13 @@ test('exact four chat channels, role boundaries and invalid prototype keys',()=>
  assert.equal(canChat('Diana','toString'),false);
 });
 test('convenience PIN accepts exact configured input only',()=>{assert.equal(unlock('547700'),true);assert.equal(unlock('547701'),false);assert.equal(unlock(547700),false);});
+
+test('postponement deprioritizes an activity; theatre remains required',()=>{
+ let s=initialShow();s=applyShow(s,{type:'postpone',id:'arrival'});assert.equal(nextEvent(s).id,'feast');
+ assert.throws(()=>applyShow(s,{type:'skip',id:'theatre'}));assert.throws(()=>start(s,'gifts',2000));
+ s=start(s,'theatre',3000);s=applyShow(s,{type:'finish',id:'theatre'},4000);assert.equal(nextEvent(s).id,'gifts');assert.throws(()=>start(s,'feast',5000));
+});
+test('voice targets include approved staff only when staff is selected',()=>{
+ const d={id:'d',role:'Diana',status:'approved'},c={id:'c',role:'Carolina',status:'approved'},g={id:'g',role:'Guest',status:'approved'},a={id:'a',role:'Audience',status:'approved'};
+ assert.equal(voiceTarget('staff',d),true);assert.equal(voiceTarget('staff',c),true);assert.equal(voiceTarget('staff',g),false);assert.equal(voiceTarget('all',a),false);assert.equal(voiceTarget('d',c),false);assert.equal(voiceTarget('all',{...d,status:'pending'}),false);
+});

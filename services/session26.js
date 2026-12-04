@@ -1,5 +1,5 @@
 import { Peer } from 'peerjs';
-import { canChat, groups, validRole } from './show26.js';
+import { canChat, groups, validRole, voiceTarget } from './show26.js';
 const safe = (x,n=500) => typeof x==='string'?x.trim().slice(0,n):'';
 const packet = (kind,fields={})=>({kind,...fields});
 const roomCode=()=> 'npcc26-'+crypto.randomUUID().replaceAll('-','');
@@ -93,6 +93,8 @@ export class EventSession {
     }else if(p.kind==='ack'){
       const m=this.history.find(x=>x.id===p.id);
       if(m&&canChat(d.role,m.channel)&&!m.acks.includes(d.role)){m.acks.push(d.role);this.relay(packet('ack',{id:m.id,role:d.role}),groups[m.channel]);this.emit();}
+      const a=this.announcements.find(x=>x.id===p.id&&x.recipients?.includes(d.id));
+      if(a&&!a.acks.includes(d.label)){a.acks.push(d.label);this.send(this.connections.get(d.id),packet('announcement-ack',{id:a.id}));this.onLog('announcement-ack',d.label);this.emit();}
     }else if(p.kind==='signal'&&d.role==='Audience'){
       if(!['quiet','calm','happy','excited','break','ready'].includes(p.mood)||Date.now()-(d.lastSignal||0)<1000)return;
       d.lastSignal=Date.now();const s={id:newId(),mood:p.mood,time:Date.now(),seen:false};
@@ -118,7 +120,8 @@ export class EventSession {
       const m=this.history.find(x=>x.id===p.id);if(m&&!m.acks.includes(p.role))m.acks.push(p.role);
     }else if(p.kind==='announcement'){
       this.announcements.push(p.announcement);this.onNotice({...p.announcement,kind:'announcement'});
-    }else if(p.kind==='schedule'&&this.role!=='Guest')this.schedule=p.schedule;
+    }else if(p.kind==='announcement-ack'){this.announcements=this.announcements.map(a=>a.id===p.id?{...a,acknowledged:true}:a);}
+    else if(p.kind==='schedule'&&this.role!=='Guest')this.schedule=p.schedule;
     else if(p.kind==='signal-received'&&this.role==='Audience')this.signals.push(p.signal);
     else if(p.kind==='signal-seen'&&this.role==='Audience')this.signals=this.signals.map(s=>s.id===p.id?{...s,seen:true}:s);
     this.emit();
@@ -138,7 +141,7 @@ export class EventSession {
   }
   acknowledge(id){
     const m=this.history.find(x=>x.id===id);
-    if(!m||!canChat(this.role,m.channel))return;
+    if(!m||!canChat(this.role,m.channel)){if(this.announcements.some(a=>a.id===id)&&this.role!=='operator')this.sendHost(packet('ack',{id}));return;}
     if(this.role==='operator'){
       if(!m.acks.includes(this.role))m.acks.push(this.role);
       this.relay(packet('ack',{id,role:this.role}),groups[m.channel]);this.emit();
@@ -146,9 +149,11 @@ export class EventSession {
   }
   announce(text,target='all',urgent=false){
     text=safe(text);if(this.role!=='operator'||!text)return;
-    const announcement={id:newId(),from:'operator',text,time:Date.now(),urgent:!!urgent};
+    const recipients=this.devices.filter(d=>d.status==='approved'&&d.role!=='Audience'&&(target==='all'||(target==='staff'&&['Diana','Carolina'].includes(d.role))||d.id===target));
+    const announcement={id:newId(),from:'operator',text,time:Date.now(),urgent:!!urgent,requireAck:!!urgent,recipients:recipients.map(d=>d.id),acks:[]};
     this.announcements.push(announcement);
-    for(const d of this.devices)if(d.status==='approved'&&d.role!=='Audience'&&(target==='all'||d.id===target))this.send(this.connections.get(d.id),packet('announcement',{announcement}));
+    const {recipients:internal,acks,...publicMessage}=announcement;
+    for(const d of recipients)this.send(this.connections.get(d.id),packet('announcement',{announcement:publicMessage}));
     this.onLog('announcement',target);this.emit();
   }
   signal(mood){return this.role==='Audience'&&this.sendHost(packet('signal',{mood}));}
@@ -157,10 +162,10 @@ export class EventSession {
     const s=this.signals.find(x=>x.id===id);if(!s||s.seen)return;s.seen=true;
     this.relay(packet('signal-seen',{id}),['Audience']);this.onLog('signal-seen',s.mood);this.emit();
   }
-  async startCamera(facing='environment',quality='balanced'){
+  async startCamera(facing='environment',quality='balanced',withAudio=false){
     if(!this.approved||!['Diana','Carolina','Guest'].includes(this.role))throw Error('Join and get approval first.');
     this.stop('camera');const peer=this.peer;
-    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:quality==='high'?1920:1280},height:{ideal:quality==='high'?1080:720},frameRate:{ideal:30,max:30}},audio:false});
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:quality==='high'?1920:1280},height:{ideal:quality==='high'?1080:720},frameRate:{ideal:30,max:30}},audio:withAudio?{echoCancellation:true,noiseSuppression:true,autoGainControl:true}:false});
     if(this.peer!==peer||!this.approved){stream.getTracks().forEach(t=>t.stop());return;}
     this.local.camera=stream;this.dial(this.room,stream,'camera');this.emit();
   }
@@ -178,15 +183,19 @@ export class EventSession {
     if(this.role!=='operator'||!this.local.voice)return;
     for(const [key,c] of [...this.outgoing])if(key.startsWith('voice-down:')){
       const d=this.devices.find(x=>x.id===c.peer);
-      if(!d||d.status!=='approved'||(this.targets!=='all'&&d.id!==this.targets)){this.outgoing.delete(key);try{c.close();}catch{}}
+      if(!d||!voiceTarget(this.targets,d)){this.outgoing.delete(key);try{c.close();}catch{}}
     }
-    for(const d of this.devices)if(d.status==='approved'&&d.role!=='Audience'&&(this.targets==='all'||this.targets===d.id)&&!this.outgoing.has('voice-down:'+d.id))this.dial(d.id,this.local.voice,'voice-down');
+    for(const d of this.devices)if(voiceTarget(this.targets,d)&&!this.outgoing.has('voice-down:'+d.id))this.dial(d.id,this.local.voice,'voice-down');
   }
   dial(id,stream,kind){
     if(!this.peer||!stream)return;
     const key=kind+':'+id;this.outgoing.get(key)?.close();
     const call=this.peer.call(id,stream,{metadata:{kind}});if(!call){this.fail(new Error('Media connection failed.'));return;}
     this.outgoing.set(key,call);
+    if(kind==='camera'&&call.peerConnection){
+      const sender=call.peerConnection.getSenders().find(s=>s.track?.kind==='video');
+      if(sender){try{const p=sender.getParameters();if(p.encodings?.length){p.encodings[0].maxBitrate=stream.getVideoTracks()[0]?.getSettings().height>=1080?3500000:1800000;sender.setParameters(p).catch(()=>{})}}catch{}}
+    }
     call.on('close',()=>{if(this.outgoing.get(key)===call){this.outgoing.delete(key);this.emit();}});
     call.on('error',e=>this.fail(e));
   }
