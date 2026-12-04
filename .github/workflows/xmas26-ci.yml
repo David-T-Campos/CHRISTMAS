@@ -14,5 +14,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund
-      - run: node --test tests/show26.test.js
+      - run: node --test tests/*.test.js
       - run: npm run build
