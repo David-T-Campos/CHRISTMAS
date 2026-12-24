@@ -14,6 +14,7 @@ export class TheaterPlayer {
     this.createAudio = createAudio;
     this.createContext = createContext;
     this.index = 0;
+    this.revision = 0;
     this.active = null;
     this.pending = null;
     this.outgoing = null;
@@ -104,6 +105,7 @@ export class TheaterPlayer {
   async start(index, transition = false) {
     if (this.disposed || index < 0 || index >= this.tracks.length) return false;
     this.tick();
+    this.revision++;
     this.clearPending();
     this.clearOutgoing();
     this.error = false;this.outputError=false;
@@ -157,6 +159,7 @@ export class TheaterPlayer {
   restart() {
     // An explicit restart never adds a new fade.
     if (!this.pending && this.isPlaying(this.active) && this.active.index === this.index) {
+      this.revision++;
       this.clearOutgoing();
       this.ramp(this.active, 1);
       try {this.active.audio.currentTime = 0; this.error = false;return Promise.resolve(true);} catch {}
@@ -167,6 +170,7 @@ export class TheaterPlayer {
   next() { return this.start(this.index+1, true); }
   previous() { return this.start(this.index-1, true); }
   stop() {
+    this.revision++;
     this.clearPending(); this.clearOutgoing(); this.release(this.active); this.active = null;
     this.status = 'stopped';this.error = false;
   }
@@ -187,7 +191,9 @@ export class TheaterPlayer {
     const current = this.active?.index === this.index ? this.active : null;
     const duration = current && finite(current.audio.duration) && current.audio.duration > 0 ? current.audio.duration : track.duration;
     const elapsed = this.status === 'finished' ? duration : current && finite(current.audio.currentTime) ? Math.min(duration,current.audio.currentTime) : 0;
-    return {index:this.index, status:this.status, elapsed, duration, error:this.error, outputError:this.outputError, prepared:this.urls.size, preparing:!!this.preloader && !this.preparationFailed && this.urls.size<this.tracks.length, transitioning:!!this.outgoing || !!(current && current.ramp.end > this.now() && this.status==='playing')};
+    const transitionMs=this.status==='playing'?Math.max(0,((this.outgoing?.until??current?.ramp.end??this.now())-this.now())*1000):0;
+    const advancing=this.status==='playing'&&this.isPlaying(current)&&this.ctx?.state==='running'&&(typeof current.audio.readyState!=='number'||current.audio.readyState>=2);
+    return {index:this.index, revision:this.revision, status:this.status, elapsed, duration, error:this.error, outputError:this.outputError, prepared:this.urls.size, preparing:!!this.preloader && !this.preparationFailed && this.urls.size<this.tracks.length, transitioning:transitionMs>0,transitionMs,fromIndex:this.outgoing?.entry.index??-1,advancing,armed:this.ctx?.state==='running'};
   }
   dispose() {
     this.stop();this.disposed = true;
