@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders, Power } from 'lucide-react';
-import { Peer, MediaConnection, DataConnection } from 'peerjs';
+import { ElfCameraHost, ElfCameraViewer, type ViewerUpdate } from '../services/elfCameraSignal';
+import { normalizeCode, validCode } from '../services/elfCameraProtocol';
 import { useLanguage } from '../contexts/LanguageContext';
 
 // --- Types ---
@@ -14,36 +15,19 @@ interface ConnectedCamera {
   stream: MediaStream;
   isMuted: boolean;
   volume: number; // Added for Audio Boost
-  mediaConn: MediaConnection;
+  status?: 'live' | 'reconnecting' | 'error';
+  message?: string;
   dataConnStatus: 'connected' | 'reconnecting' | 'disconnected';
 }
 
-// --- Config ---
-const PEER_CONFIG = {
-  debug: 1,
-  config: {
-    iceServers: [],
-    // Aggressive ICE settings for stability
-    iceCandidatePoolSize: 10,
-  },
-};
-
-const SILENT_MP3 = 'data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA//OEAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAEAAABIADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD//////////////////////////////////////////////////////////////////8AAAAATGF2YzU4LjkxAAAAAAAAAAAAAAAAJAAAAAAAAAAAASAAVrGhAAAAAP/zkhAAAAAAABAAIAAAAAAAUAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//OSkAAAAAAABAAAAPAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/85KQAAAAAAAQAAAA8AAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
-
-// --- Constants for Reliability ---
-const DATA_CONN_KEEPALIVE_INTERVAL = 5000; // 5s keepalive pings
-const LATENCY_CATCHUP_THRESHOLD = 1.0; // Catch up if > 1s behind live
-const LATENCY_CHECK_INTERVAL = 1000; // Check latency every second
-
-const generateFeedId = () => {
-  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  let result = '';
-  for (let i = 0; i < 4; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-};
-
+const LATENCY_CATCHUP_THRESHOLD=1.0, LATENCY_CHECK_INTERVAL=1000;
+// Explicitly labelled test feeds make it possible to test pairing without a
+// physical camera. Normal Scout Elf operation always uses device hardware.
+const TEST_FEED = new URLSearchParams(window.location.search).get('elf-test')==='1';
+function makeTestStream(){
+  const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;const ctx=canvas.getContext('2d')!;
+  const paint=()=>{ctx.fillStyle='#15382b';ctx.fillRect(0,0,640,360);ctx.fillStyle='#fef3c7';ctx.font='bold 34px sans-serif';ctx.fillText('ELF EYES · TEST FEED',42,82);ctx.font='22px monospace';ctx.fillText(new Date().toLocaleTimeString(),42,134);ctx.fillStyle='#fbbf24';ctx.fillRect(42+((Date.now()/12)%480),220,30,30);};paint();const timer=setInterval(paint,100);const stream=canvas.captureStream(10);return{stream,stop:()=>clearInterval(timer)};
+}
 // --- Latency-Aware Video Player Component ---
 const LiveVideoPlayer: React.FC<{
   stream: MediaStream;
@@ -63,11 +47,12 @@ const LiveVideoPlayer: React.FC<{
     // Explicitly set muted to bypass autoplay restrictions on refresh
     video.muted = true;
     
+    let retryTimer:ReturnType<typeof setTimeout>|undefined;
     const playPromise = video.play();
     if (playPromise) {
       playPromise.catch(() => {
         // Fallback for some browsers: try playing on next frame
-        setTimeout(() => video.play().catch(() => {}), 100);
+        retryTimer=setTimeout(() => video.play().catch(() => {}), 100);
       });
     }
 
@@ -131,6 +116,8 @@ const LiveVideoPlayer: React.FC<{
       videoTrack?.removeEventListener('mute', handleTrackMute);
       videoTrack?.removeEventListener('unmute', handleTrackUnmute);
       
+      if(retryTimer)clearTimeout(retryTimer);
+      video.pause();video.srcObject=null;
       if (catchupIntervalRef.current) {
         clearInterval(catchupIntervalRef.current);
       }
@@ -157,7 +144,8 @@ const CameraGridItem: React.FC<{
   onRemove: () => void;
   onToggleMute: () => void;
   onFlip: () => void;
-}> = ({ cam, onExpand, onRemove, onToggleMute, onFlip }) => {
+  onRetry: () => void;
+}> = ({ cam, onExpand, onRemove, onToggleMute, onFlip, onRetry }) => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
 
@@ -243,8 +231,9 @@ const CameraGridItem: React.FC<{
         muted={true}
       />
 
+      {cam.status&&cam.status!=='live'&&<div className="absolute inset-0 z-20 bg-black/70 flex flex-col items-center justify-center gap-2 text-center px-4"><span className="text-amber-200 font-bold text-sm">{cam.message||'Reconnecting…'}</span><button type="button" className="px-3 py-2 bg-amber-800 rounded-lg text-white text-xs font-bold" onClick={onRetry}>Retry connection</button><button type="button" className="text-xs text-white/70" onClick={onRemove}>Remove feed</button></div>}
       {/* Overlay Controls */}
-      <div className="absolute top-0 left-0 right-0 p-3 bg-gradient-to-b from-black/80 to-transparent flex justify-between items-start opacity-0 group-hover:opacity-100 transition-opacity z-10">
+      <div className="absolute top-0 left-0 right-0 p-3 bg-gradient-to-b from-black/80 to-transparent flex justify-between items-start opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity z-10">
         <div className="flex items-center gap-2">
           <div className="bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-sm flex items-center gap-1 border border-red-400">
             <Radio className="w-3 h-3 animate-pulse text-white" /> LIVE
@@ -377,15 +366,15 @@ const ExpandedCameraView: React.FC<{
                     onChange={(e) => setMessage(e.target.value)}
                     placeholder={cam.dataConnStatus === 'connected' ? "SEND ORDER TO SCOUT..." : "CONNECTING TO SCOUT..."}
                     className="w-full bg-black/50 border border-amber-500/30 text-amber-100 rounded-lg pl-10 pr-4 py-3 text-sm focus:outline-none focus:border-amber-400 focus:bg-black/80 font-mono tracking-widest uppercase transition-all disabled:opacity-50"
-                    disabled={cam.dataConnStatus === 'reconnecting'}
+                    disabled={cam.dataConnStatus !== 'connected'}
                 />
                 <MessageSquare className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-500/50 w-4 h-4 group-focus-within:text-amber-400" />
             </div>
             <button 
                 type="submit"
-                disabled={!message.trim() || cam.dataConnStatus === 'reconnecting'}
+                disabled={!message.trim() || cam.dataConnStatus !== 'connected'}
                 className={`p-3 rounded-lg border transition-colors shadow-lg flex items-center justify-center min-w-[50px]
-                    ${!message.trim() || cam.dataConnStatus === 'reconnecting'
+                    ${!message.trim() || cam.dataConnStatus !== 'connected'
                         ? 'bg-gray-800 text-gray-500 border-gray-700 cursor-not-allowed' 
                         : 'bg-amber-700 hover:bg-amber-600 text-white border-amber-500/30 shadow-amber-900/20'
                     }
@@ -432,648 +421,66 @@ const ExpandedCameraView: React.FC<{
 
 // --- MAIN COMPONENT ---
 const CameraMonitor: React.FC = () => {
-  const { t } = useLanguage();
-  const [role, setRole] = useState<MonitorRole>(() => {
-    const saved = localStorage.getItem('monitor_role');
-    return (saved as MonitorRole) || 'idle';
-  });
-  const [connStatus, setConnStatus] = useState<ConnectionStatus>('idle');
-  const [connMessage, setConnMessage] = useState('');
-
-  // Camera State
-  const [myFeedId, setMyFeedId] = useState<string>('');
-  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const [activeViewers, setActiveViewers] = useState<string[]>([]);
-  const [isStealthMode, setIsStealthMode] = useState(false);
-  const [incomingMessage, setIncomingMessage] = useState<string | null>(null); // For Camera to display
-  
-  const facingModeRef = useRef<'user' | 'environment'>('environment');
-  const activeMediaCallsRef = useRef<Map<string, MediaConnection>>(new Map());
-  // FIX 1: Camera also tracks data connections to handle commands
-  const cameraDataConnsRef = useRef<Map<string, DataConnection>>(new Map());
-
-  // Viewer State
-  const [targetIdInput, setTargetIdInput] = useState('');
-  const [connectedCameras, setConnectedCameras] = useState<ConnectedCamera[]>([]);
-  const [expandedCameraId, setExpandedCameraId] = useState<string | null>(null);
-  const [isViewerReady, setIsViewerReady] = useState(false);
-  const [viewerPeerId, setViewerPeerId] = useState<string>('');
-
-  // FIX 1: Robust Data Connection Management for Viewer
-  const activeDataConnsRef = useRef<Map<string, DataConnection>>(new Map());
-  const dataConnKeepaliveRef = useRef<Map<string, any>>(new Map());
-
-  // Refs
-  const peerRef = useRef<Peer | null>(null);
-  const silentAudioRef = useRef<HTMLAudioElement | null>(null);
-  const wakeLockRef = useRef<any>(null); // Use any for WakeLockSentinel compatibility
-  const wantWakeLockRef = useRef<boolean>(false);
-  const stealthTapRef = useRef<{ time: number }>({ time: 0 });
-  const messageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    localStorage.setItem('monitor_role', role);
-  }, [role]);
-
-  useEffect(() => {
-    return () => cleanup();
-  }, []);
-
-  // --- FIX: Camera Initialization on Refresh ---
-  useEffect(() => {
-    // If the app restored 'camera' role from localStorage on refresh,
-    // we need to manually trigger camera hardware initialization.
-    if (role === 'camera' && !localStreamRef.current) {
-        startCamera();
-    }
-  }, []); // Only run once on mount
-
-  const cleanup = useCallback(() => {
-    // Clear all keepalive intervals
-    dataConnKeepaliveRef.current.forEach(interval => clearInterval(interval));
-    dataConnKeepaliveRef.current.clear();
-
-    if (peerRef.current) {
-      peerRef.current.destroy();
-      peerRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(t => t.stop());
-      updateLocalStream(null);
-    }
-    if (wakeLockRef.current) {
-      wakeLockRef.current.release().catch(() => {});
-      wakeLockRef.current = null;
-    }
-    if (messageTimeoutRef.current) {
-      clearTimeout(messageTimeoutRef.current);
-    }
-
-    setConnectedCameras([]);
-    setActiveViewers([]);
-    activeMediaCallsRef.current.clear();
-    activeDataConnsRef.current.clear();
-    cameraDataConnsRef.current.clear();
-    setIsViewerReady(false);
-  }, []);
-
-  const updateLocalStream = (stream: MediaStream | null) => {
-    setLocalStream(stream);
-    localStreamRef.current = stream;
+  const { t,language } = useLanguage();
+  const pt=language==='pt',T=(en:string,port:string)=>pt?port:en;
+  // Viewer restoration is safe: each join constructs its own real connection.
+  // Camera permission/capture is requested only after a deliberate Scout click.
+  const [role,setRole]=useState<MonitorRole>(()=>localStorage.getItem('monitor_role')==='viewer'?'viewer':'idle');
+  const [connStatus,setConnStatus]=useState<ConnectionStatus>('idle'),[connMessage,setConnMessage]=useState('');
+  const [myFeedId,setMyFeedId]=useState(''),[localStream,setLocalStream]=useState<MediaStream|null>(null),[activeViewers,setActiveViewers]=useState<string[]>([]);
+  const [scoutReady,setScoutReady]=useState(false),[scoutMessage,setScoutMessage]=useState(''),[isStealthMode,setIsStealthMode]=useState(false),[incomingMessage,setIncomingMessage]=useState<string|null>(null);
+  const [targetIdInput,setTargetIdInput]=useState(''),[connectedCameras,setConnectedCameras]=useState<ConnectedCamera[]>([]),[expandedCameraId,setExpandedCameraId]=useState<string|null>(null);
+  const host=useRef<ElfCameraHost|null>(null),viewers=useRef(new Map<string,ElfCameraViewer>()),joining=useRef(''),readyFeeds=useRef(new Set<string>());
+  const localStreamRef=useRef<MediaStream|null>(null),facingModeRef=useRef<'user'|'environment'>('environment'),generation=useRef(0),flipping=useRef(false),starting=useRef(false),testStop=useRef<(()=>void)|null>(null);
+  const wantWakeLockRef=useRef(false),wakeLockRef=useRef<any>(null),stealthTapRef=useRef({time:0}),messageTimeoutRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+  const updateLocalStream=(stream:MediaStream|null)=>{localStreamRef.current=stream;setLocalStream(stream);};
+  const requestWakeLock=async()=>{if(!wantWakeLockRef.current||document.visibilityState!=='visible')return;try{if((navigator as any).wakeLock&&(!wakeLockRef.current||wakeLockRef.current.released)){const lock=await (navigator as any).wakeLock.request('screen');if(wantWakeLockRef.current)wakeLockRef.current=lock;else void lock.release().catch(()=>{});}}catch{}};
+  const cleanup=()=>{++generation.current;starting.current=false;flipping.current=false;wantWakeLockRef.current=false;host.current?.close();host.current=null;for(const remote of viewers.current.values())remote.close();viewers.current.clear();joining.current='';readyFeeds.current.clear();localStreamRef.current?.getTracks().forEach(x=>x.stop());localStreamRef.current=null;testStop.current?.();testStop.current=null;try{void wakeLockRef.current?.release().catch(()=>{});}catch{}wakeLockRef.current=null;if(messageTimeoutRef.current)clearTimeout(messageTimeoutRef.current);};
+  useEffect(()=>{localStorage.setItem('monitor_role',role);},[role]);
+  useEffect(()=>{const visible=()=>{if(document.visibilityState==='visible')void requestWakeLock();};document.addEventListener('visibilitychange',visible);window.addEventListener('pagehide',cleanup);return()=>{document.removeEventListener('visibilitychange',visible);window.removeEventListener('pagehide',cleanup);cleanup();};},[]);
+  const exitRole=()=>{cleanup();setLocalStream(null);setMyFeedId('');setScoutReady(false);setConnectedCameras([]);setActiveViewers([]);setExpandedCameraId(null);setIncomingMessage(null);setIsStealthMode(false);setConnMessage('');setConnStatus('idle');setRole('idle');};
+  const getCamera=async(mode:'user'|'environment',audio=true)=>{
+    const video={facingMode:{ideal:mode},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
+    if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera permission is unavailable. Open this site using HTTPS.');
+    if(!audio)return navigator.mediaDevices.getUserMedia({video,audio:false});
+    try{return await navigator.mediaDevices.getUserMedia({video,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});}
+    catch(e){return navigator.mediaDevices.getUserMedia({video,audio:false});}
   };
-
-  // --- WAKE LOCK & BACKGROUND HANDLING ---
-  const requestWakeLock = useCallback(async () => {
-    if (!wantWakeLockRef.current) return;
-    try {
-        if ('wakeLock' in navigator) {
-             // Only request if not already active or released
-             if (!wakeLockRef.current || (wakeLockRef.current as any).released) {
-                 wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
-                 
-                 wakeLockRef.current.addEventListener('release', () => {
-                     // Auto-reacquire if we still want it and document is visible
-                     if (wantWakeLockRef.current && document.visibilityState === 'visible') {
-                         requestWakeLock();
-                     }
-                 });
-             }
-        }
-    } catch (err) {
-        // Silent fail
-    }
-  }, []);
-
-  // Handle Visibility Change to recover state
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible' && wantWakeLockRef.current) {
-            requestWakeLock();
-            // Ensure silent audio is playing as keep-alive redundancy
-            if (silentAudioRef.current && silentAudioRef.current.paused) {
-                silentAudioRef.current.play().catch(() => {});
-            }
-        }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [requestWakeLock]);
-
-  // --- FIX 1: ROBUST DATA CONNECTION WITH RECONNECT ---
-  const ensureDataConnection = useCallback(async (camPeerId: string): Promise<DataConnection | null> => {
-    // Check existing connection
-    const existing = activeDataConnsRef.current.get(camPeerId);
-    if (existing && existing.open) {
-      return existing;
-    }
-
-    // Clean up dead connection
-    if (existing) {
-      try { existing.close(); } catch {}
-      activeDataConnsRef.current.delete(camPeerId);
-    }
-
-    // Can't reconnect without peer
-    if (!peerRef.current || peerRef.current.destroyed) {
-      return null;
-    }
-
-    // Update UI to show reconnecting
-    updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'reconnecting');
-
-    return new Promise((resolve) => {
-      const conn = peerRef.current!.connect(camPeerId, { reliable: true });
-      
-      const timeout = setTimeout(() => {
-        updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'disconnected');
-        resolve(null);
-      }, 5000);
-
-      conn.on('open', () => {
-        clearTimeout(timeout);
-        activeDataConnsRef.current.set(camPeerId, conn);
-        updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'connected');
-        setupDataConnKeepalive(camPeerId, conn);
-        resolve(conn);
-      });
-
-      conn.on('error', (err) => {
-        clearTimeout(timeout);
-        updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'disconnected');
-        resolve(null);
-      });
-
-      conn.on('close', () => {
-        activeDataConnsRef.current.delete(camPeerId);
-        updateCameraDataConnStatus(camPeerId.replace('cam-', ''), 'disconnected');
-        clearDataConnKeepalive(camPeerId);
-      });
-    });
-  }, []);
-
-  const setupDataConnKeepalive = useCallback((peerId: string, conn: DataConnection) => {
-    // Clear any existing keepalive
-    clearDataConnKeepalive(peerId);
-
-    const interval = setInterval(() => {
-      if (conn.open) {
-        try {
-          conn.send({ type: 'PING' });
-        } catch {
-          // Connection died
-          clearDataConnKeepalive(peerId);
-        }
-      } else {
-        clearDataConnKeepalive(peerId);
-      }
-    }, DATA_CONN_KEEPALIVE_INTERVAL);
-
-    dataConnKeepaliveRef.current.set(peerId, interval);
-  }, []);
-
-  const clearDataConnKeepalive = useCallback((peerId: string) => {
-    const interval = dataConnKeepaliveRef.current.get(peerId);
-    if (interval) {
-      clearInterval(interval);
-      dataConnKeepaliveRef.current.delete(peerId);
-    }
-  }, []);
-
-  const updateCameraDataConnStatus = useCallback((camId: string, status: 'connected' | 'reconnecting' | 'disconnected') => {
-    setConnectedCameras(prev => prev.map(c => 
-      c.id === camId ? { ...c, dataConnStatus: status } : c
-    ));
-  }, []);
-
-  // --- CAMERA LOGIC ---
-  const enableCameraRobustness = async () => {
-    // Silent Audio Keep-Alive (Redundancy for Wake Lock)
-    if (silentAudioRef.current) {
-      try {
-        silentAudioRef.current.volume = 0.01;
-        await silentAudioRef.current.play();
-      } catch (e) {
-        // Silent fail
-      }
-    }
-    
-    // Request Wake Lock
-    wantWakeLockRef.current = true;
-    requestWakeLock();
+  const handleIncomingMessage=(text:string)=>{setIncomingMessage(text);if(messageTimeoutRef.current)clearTimeout(messageTimeoutRef.current);messageTimeoutRef.current=setTimeout(()=>setIncomingMessage(null),10000);try{navigator.vibrate?.([200,100,200]);}catch{}};
+  const switchCamera=async()=>{
+    if(flipping.current||!host.current||TEST_FEED)return;const old=localStreamRef.current;if(!old)return;flipping.current=true;const token=generation.current,mode=facingModeRef.current==='environment'?'user':'environment';
+    let next:MediaStream|null=null;try{
+      try{next=await getCamera(mode,false);}catch{old.getVideoTracks().forEach(t=>t.stop());next=await getCamera(mode,false);}
+      if(token!==generation.current){next.getTracks().forEach(t=>t.stop());return;}
+      const combined=new MediaStream([...next.getVideoTracks(),...old.getAudioTracks().filter(t=>t.readyState==='live')]);await host.current?.replaceStream(combined);if(token!==generation.current){combined.getTracks().forEach(t=>t.stop());return;}
+      updateLocalStream(combined);facingModeRef.current=mode;old.getVideoTracks().forEach(t=>t.stop());setScoutMessage(T('Camera flipped','Câmara invertida'));
+    }catch{if(token===generation.current){setScoutMessage(T('Could not switch camera','Não foi possível mudar a câmara'));if(!old.getVideoTracks().some(t=>t.readyState==='live')){try{const recover=await getCamera(facingModeRef.current,false);if(token!==generation.current){recover.getTracks().forEach(t=>t.stop());return;}const stream=new MediaStream([...recover.getVideoTracks(),...old.getAudioTracks().filter(t=>t.readyState==='live')]);await host.current?.replaceStream(stream);updateLocalStream(stream);}catch{setScoutMessage(T('Camera stopped. Exit and restart Scout Elf.','Câmara parada. Reinicia o Elfo.'));}}}}finally{flipping.current=false;}
   };
-
-  const startCamera = async (overrideFacingMode?: 'user' | 'environment') => {
-    try {
-      setRole('camera');
-      const currentFacingMode = overrideFacingMode || facingModeRef.current;
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: currentFacingMode,
-          width: { ideal: 1920, min: 1280 },
-          height: { ideal: 1080, min: 720 },
-          frameRate: { ideal: 30 }
-        },
-        // Relaxed audio constraints for compatibility
-        audio: {
-          echoCancellation: false, 
-          noiseSuppression: false, 
-          autoGainControl: false,
-        }
-      });
-
-      updateLocalStream(stream);
-      enableCameraRobustness();
-
-      const feedId = generateFeedId();
-      setMyFeedId(feedId);
-
-      const peerId = `cam-${feedId}`;
-      const peer = new Peer(peerId, PEER_CONFIG);
-      peerRef.current = peer;
-
-      peer.on('open', (id) => {
-        // console.log('CAMERA: Feed Active with ID:', id);
-      });
-
-      peer.on('connection', (conn) => {
-        // Store this connection for command handling
-        cameraDataConnsRef.current.set(conn.peer, conn);
-
-        conn.on('open', () => {
-          setActiveViewers(prev => [...prev, conn.peer]);
-        });
-
-        conn.on('data', (data: any) => {
-          if (data?.type === 'REQUEST_FEED') {
-            if (localStreamRef.current && peerRef.current) {
-              const call = peerRef.current.call(conn.peer, localStreamRef.current);
-              activeMediaCallsRef.current.set(conn.peer, call);
-
-              // FIX 2: Monitor ICE connection state for stability
-              if (call.peerConnection) {
-                call.peerConnection.oniceconnectionstatechange = () => {
-                  const state = call.peerConnection?.iceConnectionState;
-                  if (state === 'disconnected' || state === 'failed') {
-                    // Could implement ICE restart here if needed
-                  }
-                };
-              }
-
-              call.on('close', () => {
-                activeMediaCallsRef.current.delete(conn.peer);
-              });
-              call.on('error', (e) => {});
-            }
-          }
-          if (data?.type === 'SWITCH_CAMERA') {
-            switchCamera();
-          }
-          if (data?.type === 'MESSAGE' && data.text) {
-              handleIncomingMessage(data.text);
-          }
-          if (data?.type === 'PING') {
-            // Keepalive received - no action needed, connection is alive
-          }
-        });
-
-        conn.on('close', () => {
-          cameraDataConnsRef.current.delete(conn.peer);
-          setActiveViewers(prev => prev.filter(p => p !== conn.peer));
-        });
-        
-        conn.on('error', () => {
-          cameraDataConnsRef.current.delete(conn.peer);
-        });
-      });
-
-      peer.on('error', (err) => {
-        if (err.type === 'unavailable-id') {
-          peer.destroy();
-          setTimeout(() => startCamera(currentFacingMode), 500);
-        }
-      });
-
-    } catch (err) {
-      setRole('idle');
-      alert(t('micAccessDenied'));
-    }
+  const startCamera=async()=>{
+    if(starting.current||host.current)return;starting.current=true;const token=++generation.current;setRole('camera');setScoutReady(false);setMyFeedId('');setScoutMessage(T('Starting camera…','A iniciar a câmara…'));setConnMessage('');
+    try{let stream:MediaStream;if(TEST_FEED){const test=makeTestStream();stream=test.stream;testStop.current=test.stop;}else stream=await getCamera(facingModeRef.current);
+      if(token!==generation.current){stream.getTracks().forEach(t=>t.stop());return;}if(!stream.getVideoTracks().length)throw Error('No camera found');updateLocalStream(stream);wantWakeLockRef.current=true;void requestWakeLock();
+      const server=new ElfCameraHost(stream,status=>{if(token!==generation.current)return;setMyFeedId(status.code);setScoutReady(status.ready);setScoutMessage(status.message);setActiveViewers(Array.from({length:status.viewers},(_,i)=>String(i)));},command=>{if(command.type==='SWITCH_CAMERA')void switchCamera();else if(command.type==='MESSAGE'&&command.text)handleIncomingMessage(command.text);});host.current=server;await server.start();
+    }catch(err){if(token===generation.current){exitRole();setConnStatus('error');setConnMessage((err as Error)?.message||T('Camera unavailable. Allow camera access and retry.','Câmara indisponível. Permite acesso e tenta novamente.'));}}
+    finally{if(token===generation.current)starting.current=false;}
   };
-
-  const handleIncomingMessage = (text: string) => {
-      setIncomingMessage(text);
-      
-      // Auto-clear after 10 seconds
-      if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
-      messageTimeoutRef.current = setTimeout(() => {
-          setIncomingMessage(null);
-      }, 10000);
-      
-      // Optional: Vibrate if supported
-      if (navigator.vibrate) {
-          navigator.vibrate([200, 100, 200]);
-      }
+  const handleStealthTap=()=>{const now=Date.now();if(now-stealthTapRef.current.time<350)setIsStealthMode(false);stealthTapRef.current.time=now;};
+  const stopCamera=exitRole;
+  const initViewer=()=>{setRole('viewer');setConnStatus('idle');setConnMessage('');};
+  const onViewerUpdate=(code:string,update:ViewerUpdate)=>{
+    if(!viewers.current.has(code))return;
+    if(update.state==='live'&&update.stream){readyFeeds.current.add(code);setConnectedCameras(prev=>{const exists=prev.find(x=>x.id===code);const row:ConnectedCamera={id:code,peerId:code,stream:update.stream!,isMuted:exists?.isMuted??true,volume:exists?.volume??1,dataConnStatus:update.control?'connected':'reconnecting',status:'live'};return exists?prev.map(x=>x.id===code?row:x):[...prev,row];});if(joining.current===code){joining.current='';setTargetIdInput('');setConnStatus('idle');setConnMessage('');}return;}
+    setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,status:update.state==='error'?'error':'reconnecting',message:update.message,dataConnStatus:update.state==='error'?'disconnected':'reconnecting'}:x));
+    if(joining.current===code){setConnStatus(update.state==='error'?'error':update.state==='locating'?'locating':'requesting');setConnMessage(update.message);if(update.state==='error')joining.current='';}
   };
-
-  // FIX 2: STABLE CAMERA SWITCH WITH FALLBACK
-  const switchCamera = async () => {
-    const newMode = facingModeRef.current === 'environment' ? 'user' : 'environment';
-
-    try {
-      // 1. Get new stream first
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: newMode,
-          width: { ideal: 1920, min: 1280 },
-          height: { ideal: 1080, min: 720 },
-          frameRate: { ideal: 30 }
-        },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        }
-      });
-
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      const newAudioTrack = newStream.getAudioTracks()[0];
-
-      // 2. Replace tracks with error handling
-      await Promise.allSettled(
-        Array.from(activeMediaCallsRef.current.entries()).map(async ([peerId, call]) => {
-          const pc = call.peerConnection;
-          if (!pc) return;
-
-          const senders = pc.getSenders();
-          
-          for (const sender of senders) {
-            if (sender.track?.kind === 'video' && newVideoTrack) {
-              try {
-                await sender.replaceTrack(newVideoTrack);
-              } catch (e) {
-                // FIX 2: Fallback - restart the call if replaceTrack fails
-                await fallbackRenegotiate(peerId, newStream);
-              }
-            }
-            if (sender.track?.kind === 'audio' && newAudioTrack) {
-              try {
-                await sender.replaceTrack(newAudioTrack);
-              } catch (e) {
-                // Silent fail for audio track replacement
-              }
-            }
-          }
-        })
-      );
-
-      // 3. Stop old tracks only after successful replacement
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach(t => t.stop());
-      }
-
-      updateLocalStream(newStream);
-      facingModeRef.current = newMode;
-
-    } catch (e) {
-      // Failed to switch
-    }
-  };
-
-  // FIX 2: Fallback renegotiation if replaceTrack fails
-  const fallbackRenegotiate = async (viewerPeerId: string, newStream: MediaStream) => {
-    
-    // Close old call
-    const oldCall = activeMediaCallsRef.current.get(viewerPeerId);
-    if (oldCall) {
-      oldCall.close();
-      activeMediaCallsRef.current.delete(viewerPeerId);
-    }
-
-    // Small delay to let things clean up
-    await new Promise(r => setTimeout(r, 100));
-
-    // Start new call
-    if (peerRef.current && newStream) {
-      const newCall = peerRef.current.call(viewerPeerId, newStream);
-      activeMediaCallsRef.current.set(viewerPeerId, newCall);
-      
-      newCall.on('close', () => {
-        activeMediaCallsRef.current.delete(viewerPeerId);
-      });
-    }
-  };
-
-  const handleStealthTap = () => {
-    const now = Date.now();
-    if (now - stealthTapRef.current.time < 300) {
-      setIsStealthMode(false);
-    }
-    stealthTapRef.current.time = now;
-  };
-
-  const stopCamera = () => {
-    wantWakeLockRef.current = false;
-    cleanup();
-    setRole('idle');
-    setIsStealthMode(false);
-  };
-
-  // --- VIEWER LOGIC ---
-  const initViewer = () => {
-    setRole('viewer');
-    setIsViewerReady(false);
-
-    const myId = `view-${Date.now().toString(36).substr(-6)}`;
-    setViewerPeerId(myId);
-
-    const peer = new Peer(myId, PEER_CONFIG);
-    peerRef.current = peer;
-
-    peer.on('open', (id) => {
-      setIsViewerReady(true);
-    });
-
-    peer.on('call', (call) => {
-      call.answer();
-      setConnStatus('receiving');
-      setConnMessage(t('streamReceived'));
-
-      call.on('stream', (remoteStream) => {
-        const camCode = call.peer.replace('cam-', '');
-        setConnStatus('success');
-
-        setConnectedCameras(prev => {
-          if (prev.find(c => c.id === camCode)) {
-            // Update existing camera's stream
-            return prev.map(c => c.id === camCode ? { 
-              ...c, 
-              stream: remoteStream 
-            } : c);
-          }
-
-          return [...prev, {
-            id: camCode,
-            peerId: call.peer,
-            stream: remoteStream,
-            isMuted: true,
-            volume: 1.0, // Default volume
-            mediaConn: call,
-            dataConnStatus: activeDataConnsRef.current.get(call.peer)?.open ? 'connected' : 'disconnected'
-          }];
-        });
-
-        setTimeout(() => {
-          setConnStatus('idle');
-          setConnMessage('');
-          setTargetIdInput('');
-        }, 1000);
-      });
-
-      call.on('error', (e) => {
-        // error
-      });
-
-      call.on('close', () => {
-        const camCode = call.peer.replace('cam-', '');
-        removeCamera(camCode);
-      });
-    });
-
-    peer.on('error', (err) => {
-      setConnStatus('error');
-      setConnMessage(t('connectionError'));
-    });
-  };
-
-  const requestFeed = () => {
-    const code = targetIdInput.toUpperCase().trim();
-    if (!code || !peerRef.current || !isViewerReady) return;
-
-    if (connectedCameras.find(c => c.id === code)) {
-      setTargetIdInput('');
-      return;
-    }
-
-    const targetPeerId = `cam-${code}`;
-    setConnStatus('locating');
-    setConnMessage(t('searching'));
-
-    const conn = peerRef.current.connect(targetPeerId, { reliable: true });
-
-    const timeoutId = setTimeout(() => {
-      if (connStatus !== 'success' && connStatus !== 'receiving') {
-        setConnStatus('error');
-        setConnMessage(t('targetOffline'));
-        conn.close();
-        activeDataConnsRef.current.delete(targetPeerId);
-        setTimeout(() => {
-          setConnStatus('idle');
-          setConnMessage('');
-        }, 3000);
-      }
-    }, 8000);
-
-    conn.on('open', () => {
-      setConnStatus('requesting');
-      setConnMessage("REQUESTING FEED...");
-      
-      // Store connection and setup keepalive
-      activeDataConnsRef.current.set(targetPeerId, conn);
-      setupDataConnKeepalive(targetPeerId, conn);
-      
-      conn.send({ type: 'REQUEST_FEED' });
-    });
-
-    conn.on('close', () => {
-      clearTimeout(timeoutId);
-      activeDataConnsRef.current.delete(targetPeerId);
-      clearDataConnKeepalive(targetPeerId);
-      updateCameraDataConnStatus(code, 'disconnected');
-    });
-
-    conn.on('error', (err) => {
-      clearTimeout(timeoutId);
-      setConnStatus('error');
-      setConnMessage(t('hqNotFound'));
-      activeDataConnsRef.current.delete(targetPeerId);
-    });
-  };
-
-  const removeCamera = (id: string) => {
-    const peerId = `cam-${id}`;
-    
-    // Clear keepalive
-    clearDataConnKeepalive(peerId);
-    
-    setConnectedCameras(prev => {
-      const cam = prev.find(c => c.id === id);
-      if (cam) {
-        cam.mediaConn.close();
-      }
-      return prev.filter(c => c.id !== id);
-    });
-    
-    // Close data connection
-    const dataConn = activeDataConnsRef.current.get(peerId);
-    if (dataConn) {
-      dataConn.close();
-      activeDataConnsRef.current.delete(peerId);
-    }
-    
-    if (expandedCameraId === id) setExpandedCameraId(null);
-  };
-
-  const toggleMute = (id: string) => {
-    setConnectedCameras(prev => prev.map(c => 
-      c.id === id ? { ...c, isMuted: !c.isMuted } : c
-    ));
-  };
-  
-  const updateVolume = (id: string, newVolume: number) => {
-     setConnectedCameras(prev => prev.map(c => 
-      c.id === id ? { ...c, volume: newVolume } : c
-    )); 
-  };
-
-  // FIX 1: ROBUST FLIP COMMAND WITH AUTO-RECONNECT
-  const sendFlipCommand = useCallback(async (id: string) => {
-    const peerId = `cam-${id}`;
-    
-    // Use ensureDataConnection to auto-reconnect if needed
-    const conn = await ensureDataConnection(peerId);
-    
-    if (conn && conn.open) {
-      try {
-        conn.send({ type: 'SWITCH_CAMERA' });
-      } catch (e) {
-        // Mark as disconnected, will reconnect on next attempt
-        updateCameraDataConnStatus(id, 'disconnected');
-      }
-    } else {
-      alert('Control channel disconnected. Please wait for reconnection or remove and re-add the camera.');
-    }
-  }, [ensureDataConnection, updateCameraDataConnStatus]);
-
-  // SEND TEXT MESSAGE COMMAND
-  const sendTextMessage = useCallback(async (id: string, text: string) => {
-      const peerId = `cam-${id}`;
-      // FORCE RECONNECT if disconnected
-      // We rely on ensureDataConnection logic
-      const conn = await ensureDataConnection(peerId);
-
-      if (conn && conn.open) {
-          try {
-              conn.send({ type: 'MESSAGE', text });
-          } catch(e) {
-               console.error("Send failed", e);
-               updateCameraDataConnStatus(id, 'disconnected');
-          }
-      } else {
-           console.error("No connection available to send message");
-           updateCameraDataConnStatus(id, 'disconnected');
-      }
-  }, [ensureDataConnection, updateCameraDataConnStatus]);
+  const requestFeed=(event?:React.FormEvent)=>{event?.preventDefault();const code=normalizeCode(targetIdInput);if(!validCode(code)){setConnStatus('error');setConnMessage(T('Enter a valid four-character code.','Insere um código válido de quatro caracteres.'));return;}if(joining.current)return;if(readyFeeds.current.has(code)){setConnMessage(T('Feed already added.','Feed já adicionado.'));setConnStatus('success');return;}
+    viewers.current.get(code)?.close();joining.current=code;const client=new ElfCameraViewer(code,update=>onViewerUpdate(code,update));viewers.current.set(code,client);setConnStatus('locating');setConnMessage(T('Finding Scout Elf…','A procurar o Elfo…'));client.start();};
+  const retryFeed=(code:string)=>{const remote=viewers.current.get(code);if(remote){remote.retryNow();}};
+  const removeCamera=(code:string)=>{viewers.current.get(code)?.close();viewers.current.delete(code);readyFeeds.current.delete(code);if(joining.current===code){joining.current='';setConnStatus('idle');setConnMessage('');}setConnectedCameras(prev=>prev.filter(x=>x.id!==code));setExpandedCameraId(prev=>prev===code?null:prev);};
+  const toggleMute=(code:string)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,isMuted:!x.isMuted}:x));
+  const updateVolume=(code:string,volume:number)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,volume}:x));
+  const sendFlipCommand=(code:string)=>{if(!viewers.current.get(code)?.send({type:'SWITCH_CAMERA'})){setConnStatus('error');setConnMessage(T('Camera control is reconnecting.','Controlo da câmara a reconectar.'));}};
+  const sendTextMessage=(code:string,text:string)=>{if(!viewers.current.get(code)?.send({type:'MESSAGE',text:text.slice(0,300)})){setConnStatus('error');setConnMessage(T('Camera control is reconnecting.','Controlo da câmara a reconectar.'));}};
 
   // --- RENDER ---
   return (
@@ -1082,13 +489,13 @@ const CameraMonitor: React.FC = () => {
       {/* --- FIX: SCOUT ELF CAMERA PORTAL OVERLAY --- */}
       {role === 'camera' && createPortal(
         <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-fade-in overflow-hidden">
-          <audio ref={silentAudioRef} src={SILENT_MP3} loop playsInline hidden />
+
 
           {isStealthMode && (
             <div
               className="fixed inset-0 z-[200] bg-black cursor-pointer touch-manipulation"
               onClick={handleStealthTap}
-            ></div>
+            ><div className="absolute top-5 left-5 text-xs font-mono text-red-400">● LIVE · {T('Tap twice to restore preview','Dois toques para restaurar')}</div></div>
           )}
 
           <div className="relative flex-1 bg-black overflow-hidden group">
@@ -1130,16 +537,16 @@ const CameraMonitor: React.FC = () => {
 
             <div className="absolute top-8 left-8 flex items-center gap-3">
               <div className="w-4 h-4 bg-red-600 rounded-full animate-pulse shadow-[0_0_15px_red] border border-red-400"></div>
-              <span className="text-red-500 font-mono font-bold tracking-[0.2em] drop-shadow-md">{t('recording')}</span>
+              <span className="text-red-500 font-mono font-bold tracking-[0.2em] drop-shadow-md">{TEST_FEED?'TEST FEED':t('recording')}</span>
             </div>
 
             <div className="absolute top-8 right-8">
               <div className="bg-black/40 backdrop-blur-md border border-amber-500/50 px-5 py-3 rounded-lg shadow-lg">
                 <p className="text-[10px] text-amber-400 uppercase tracking-widest mb-1 font-bold">{t('feedId')}</p>
-                <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{myFeedId}</p>
+                <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{scoutReady?myFeedId:'····'}</p><p className="text-xs text-amber-100 mt-2 max-w-[190px]" role="status">{scoutMessage}</p>
               </div>
               <p className="text-[10px] text-red-500 font-bold uppercase tracking-widest mt-2 text-right bg-black/50 p-1 rounded">
-                 Do not lock screen
+                 Keep this page open · do not lock screen
               </p>
             </div>
 
@@ -1152,6 +559,7 @@ const CameraMonitor: React.FC = () => {
                 <span className="text-xs font-bold uppercase">{t('stealthMode')}</span>
               </button>
 
+              <button type="button" onClick={()=>void switchCamera()} disabled={TEST_FEED||!scoutReady} className="bg-black/60 border border-white/20 text-white px-4 py-2 rounded-full flex items-center gap-2 backdrop-blur-md disabled:opacity-40"><RotateCcw className="w-4 h-4"/><span className="text-xs font-bold uppercase">{T('Flip','Inverter')}</span></button>
               {activeViewers.length > 0 && (
                 <div className="bg-emerald-900/80 px-4 py-2 rounded-full border border-emerald-500/50 flex items-center gap-2">
                   <Eye className="w-4 h-4 text-emerald-300" />
@@ -1194,9 +602,9 @@ const CameraMonitor: React.FC = () => {
         </div>
 
         {role === 'viewer' && (
-          <div className="flex items-center gap-3 animate-fade-in-up">
+          <div className="flex flex-wrap items-center justify-end gap-3 animate-fade-in-up">
             {connStatus !== 'idle' && (
-              <div className={`flex items-center gap-2 text-xs font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg border backdrop-blur-md
+              <div role="status" className={`flex items-center gap-2 text-xs font-bold uppercase tracking-wider px-3 py-1.5 rounded-lg border backdrop-blur-md max-w-[240px]
                 ${connStatus === 'error' ? 'bg-red-950/40 text-red-300 border-red-500/30' : 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'}
               `}>
                 {(connStatus === 'locating' || connStatus === 'requesting') && <Loader2 className="w-3 h-3 animate-spin" />}
@@ -1205,35 +613,36 @@ const CameraMonitor: React.FC = () => {
               </div>
             )}
 
-            <div className="relative group flex items-center shadow-lg">
+            <form onSubmit={requestFeed} className="relative group flex items-center shadow-lg">
               <input
                 type="text"
                 maxLength={4}
                 placeholder="CODE"
                 value={targetIdInput}
-                onChange={(e) => setTargetIdInput(e.target.value)}
+                onChange={(e) => setTargetIdInput(normalizeCode(e.target.value))}
+                aria-label="Sleigh Code" autoCapitalize="characters" autoComplete="off" spellCheck={false}
                 disabled={connStatus !== 'idle' && connStatus !== 'error' && connStatus !== 'success'}
-                onKeyDown={(e) => e.key === 'Enter' && requestFeed()}
                 className="bg-black/60 border border-emerald-500/30 rounded-l-lg pl-3 pr-2 py-2 text-sm text-emerald-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-400 focus:bg-black/80 uppercase font-mono w-24 focus:w-32 tracking-widest transition-all disabled:opacity-50"
               />
               <button
-                onClick={requestFeed}
-                disabled={targetIdInput.length < 4 || (connStatus !== 'idle' && connStatus !== 'error')}
+                type="submit" aria-label="Connect camera"
+                disabled={targetIdInput.length < 4 || !!joining.current}
                 className="bg-emerald-700 hover:bg-emerald-600 disabled:bg-emerald-900 disabled:cursor-not-allowed text-white px-3 py-2 rounded-r-lg border-y border-r border-emerald-500/30 transition-colors flex items-center justify-center"
               >
                 <Plus className="w-4 h-4" />
               </button>
-            </div>
+            </form>
 
             <div className="h-6 w-px bg-amber-500/20 mx-2"></div>
 
-            <button onClick={() => setRole('idle')} className="text-red-300 hover:text-white text-xs uppercase font-bold px-3 py-2 bg-red-900/20 hover:bg-red-900/40 rounded-lg border border-red-500/20 transition-all">
+            <button onClick={exitRole} className="text-red-300 hover:text-white text-xs uppercase font-bold px-3 py-2 bg-red-900/20 hover:bg-red-900/40 rounded-lg border border-red-500/20 transition-all">
               {t('close')}
             </button>
           </div>
         )}
       </div>
 
+      {role==='idle'&&connMessage&&<p role="alert" className="text-red-200 text-sm mb-3">{connMessage}</p>}
       {/* Content Area */}
       <div className="flex-1 relative z-10 flex flex-col min-h-0">
         {role === 'camera' && (
@@ -1247,7 +656,7 @@ const CameraMonitor: React.FC = () => {
           <div className="flex-1 flex items-center justify-center w-full py-4 animate-fade-in-up">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full h-full max-h-[500px]">
               <button
-                onClick={() => startCamera()}
+                onClick={()=>void startCamera()}
                 className="group relative flex flex-col items-center justify-center gap-6 bg-gradient-to-b from-emerald-950/40 to-black/60 border border-emerald-500/30 hover:border-emerald-400 hover:bg-emerald-900/20 rounded-3xl transition-all duration-300 hover:shadow-[0_0_40px_rgba(16,185,129,0.15)] overflow-hidden p-8"
               >
                 <div className="absolute inset-0 bg-emerald-500/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
@@ -1256,7 +665,7 @@ const CameraMonitor: React.FC = () => {
                 </div>
                 <div className="text-center">
                   <span className="text-white font-cinzel font-black text-2xl block mb-2 tracking-wider">{t('camera')}</span>
-                  <span className="text-emerald-200/50 text-sm font-lato max-w-[200px] block">{t('cameraDesc')}</span>
+                  <span className="text-emerald-200/50 text-sm font-lato max-w-[200px] block">{TEST_FEED?'Simulated test camera (no hardware)':t('cameraDesc')}</span>
                 </div>
               </button>
 
@@ -1299,6 +708,7 @@ const CameraMonitor: React.FC = () => {
                     onRemove={() => removeCamera(cam.id)}
                     onToggleMute={() => toggleMute(cam.id)}
                     onFlip={() => sendFlipCommand(cam.id)}
+                    onRetry={()=>retryFeed(cam.id)}
                   />
                 </div>
               ))
