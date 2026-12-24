@@ -8,3 +8,6 @@ export const candidateKey=c=>c&&typeof c.candidate==='string'&&c.candidate.lengt
 export const retryDelay=attempt=>Math.min(5000,1000*2**Math.max(0,attempt-1));
 export const validCommand=(c,now)=>!!c&&validSession(c.id)&&Number.isFinite(c.issuedAt)&&Math.abs(now-c.issuedAt)<=15000&&(c.type==='SWITCH_CAMERA'||c.type==='MESSAGE'&&typeof c.text==='string'&&c.text.trim().length>0&&c.text.length<=300);
 export class CommandIds { constructor(){this.ids=new Set();}add(id){if(this.ids.has(id))return false;this.ids.add(id);if(this.ids.size>128)this.ids.delete(this.ids.values().next().value);return true;} }
+export const normalizeBackupCode=value=>String(value??'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,20);
+export const validBackupCode=value=>typeof value==='string'&&value.length===20&&[...value].every(c=>ALPHABET.includes(c));
+export const makeBackupCode=()=>[...crypto.getRandomValues(new Uint8Array(20))].map(x=>ALPHABET[x%ALPHABET.length]).join('');

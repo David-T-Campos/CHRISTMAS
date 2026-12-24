@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Video, Monitor, Plus, VolumeX, Volume2, X, Maximize2, Minimize2, StopCircle, Radio, Eye, Aperture, Radar, Loader2, AlertCircle, MonitorOff, RotateCcw, Wifi, WifiOff, MessageSquare, Send, Sliders, Power } from 'lucide-react';
 import { ElfCameraHost, ElfCameraViewer, type ViewerUpdate } from '../services/elfCameraSignal';
-import { normalizeCode, validCode } from '../services/elfCameraProtocol';
+import { normalizeCode, validCode, normalizeBackupCode, validBackupCode } from '../services/elfCameraProtocol';
+import { ElfCloudHost, ElfCloudViewer } from '../services/elfCloudPreview';
 import { useLanguage } from '../contexts/LanguageContext';
 
 // --- Types ---
@@ -12,7 +13,9 @@ type ConnectionStatus = 'idle' | 'locating' | 'requesting' | 'receiving' | 'erro
 interface ConnectedCamera {
   id: string;
   peerId: string;
-  stream: MediaStream;
+  stream: MediaStream | null;
+  previewUrl?: string;
+  backup?: boolean;
   isMuted: boolean;
   volume: number; // Added for Audio Boost
   status?: 'live' | 'reconnecting' | 'error';
@@ -164,7 +167,7 @@ const CameraGridItem: React.FC<{
     }
 
     // 2. If unmuted, initialize context
-    if (!cam.stream) return;
+    if (!cam.stream || cam.backup) return;
 
     const initAudio = async () => {
       try {
@@ -225,18 +228,14 @@ const CameraGridItem: React.FC<{
 
   return (
     <div className="relative group overflow-hidden bg-black rounded-lg border-2 border-amber-900/50 hover:border-amber-500/50 shadow-lg transition-all duration-300 w-full h-full">
-      <LiveVideoPlayer
-        stream={cam.stream}
-        className="w-full h-full object-cover"
-        muted={true}
-      />
+      {cam.backup&&cam.previewUrl?<img src={cam.previewUrl} className="w-full h-full object-cover" alt="Encrypted cloud camera preview"/>:cam.stream?<LiveVideoPlayer stream={cam.stream} className="w-full h-full object-cover" muted={true}/>:null}
 
       {cam.status&&cam.status!=='live'&&<div className="absolute inset-0 z-20 bg-black/70 flex flex-col items-center justify-center gap-2 text-center px-4"><span className="text-amber-200 font-bold text-sm">{cam.message||'Reconnecting…'}</span><button type="button" className="px-3 py-2 bg-amber-800 rounded-lg text-white text-xs font-bold" onClick={onRetry}>Retry connection</button><button type="button" className="text-xs text-white/70" onClick={onRemove}>Remove feed</button></div>}
       {/* Overlay Controls */}
       <div className="absolute top-0 left-0 right-0 p-3 bg-gradient-to-b from-black/80 to-transparent flex justify-between items-start opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity z-10">
         <div className="flex items-center gap-2">
           <div className="bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-sm flex items-center gap-1 border border-red-400">
-            <Radio className="w-3 h-3 animate-pulse text-white" /> LIVE
+            <Radio className="w-3 h-3 animate-pulse text-white" /> {cam.backup?'CLOUD · 1 FPS':'LIVE'}
           </div>
           {/* Data Connection Status Indicator */}
           <div className={`text-[10px] font-bold px-2 py-0.5 rounded-sm flex items-center gap-1 border ${
@@ -253,20 +252,20 @@ const CameraGridItem: React.FC<{
           <button onClick={onFlip} className="p-1.5 bg-black/60 hover:bg-amber-500/80 rounded-full text-white backdrop-blur-md transition-colors border border-white/10" title="Flip Camera">
             <RotateCcw className="w-4 h-4" />
           </button>
-          <button onClick={onToggleMute} className="p-1.5 bg-black/60 hover:bg-emerald-500/80 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
+          <button onClick={onToggleMute} disabled={cam.backup} aria-label="Toggle camera audio" className="p-1.5 bg-black/60 hover:bg-emerald-500/80 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
             {cam.isMuted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
           </button>
-          <button onClick={onExpand} className="p-1.5 bg-black/60 hover:bg-emerald-500/80 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
+          <button onClick={onExpand} aria-label="Expand camera" className="p-1.5 bg-black/60 hover:bg-emerald-500/80 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
             <Maximize2 className="w-4 h-4" />
           </button>
-          <button onClick={onRemove} className="p-1.5 bg-black/60 hover:bg-red-600 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
+          <button onClick={onRemove} aria-label="Remove camera" className="p-1.5 bg-black/60 hover:bg-red-600 rounded-full text-white backdrop-blur-md transition-colors border border-white/10">
             <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       <div className="absolute bottom-3 left-3 bg-black/70 px-2 py-1 rounded text-xs font-mono text-amber-300 backdrop-blur-sm border border-amber-500/30 z-10">
-        [{cam.id}]
+        [{cam.backup?'CLOUD PREVIEW':cam.id}]
       </div>
     </div>
   );
@@ -306,10 +305,10 @@ const ExpandedCameraView: React.FC<{
         <div className="flex items-center gap-3">
           <div className="w-3 h-3 bg-red-600 rounded-full animate-pulse shadow-[0_0_10px_red]"></div>
           <span className="text-amber-500 font-mono tracking-[0.2em] font-bold text-lg hidden md:block">
-            SECURE CHANNEL // {cam.id}
+            SECURE CHANNEL // {cam.backup?'CLOUD · NO AUDIO':cam.id}
           </span>
            <span className="text-amber-500 font-mono tracking-[0.2em] font-bold text-sm md:hidden">
-            {cam.id}
+            {cam.backup?'CLOUD':cam.id}
           </span>
           {cam.dataConnStatus !== 'connected' && (
             <span className={`text-xs font-mono animate-pulse ${cam.dataConnStatus === 'reconnecting' ? 'text-yellow-400' : 'text-red-500'}`}>
@@ -329,6 +328,7 @@ const ExpandedCameraView: React.FC<{
 
           <button
             onClick={onToggleMute}
+            disabled={cam.backup}
             className={`flex items-center gap-2 px-3 md:px-4 py-2 rounded-full border backdrop-blur-md transition-all
               ${cam.isMuted
                 ? 'bg-red-900/40 border-red-500/50 text-red-300'
@@ -336,7 +336,7 @@ const ExpandedCameraView: React.FC<{
             `}
           >
             {cam.isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-            <span className="text-xs font-bold uppercase hidden md:block">{cam.isMuted ? 'MUTED' : 'AUDIO ON'}</span>
+            <span className="text-xs font-bold uppercase hidden md:block">{cam.backup?'NO AUDIO':cam.isMuted ? 'MUTED' : 'AUDIO ON'}</span>
           </button>
 
           <button
@@ -348,11 +348,7 @@ const ExpandedCameraView: React.FC<{
         </div>
       </div>
 
-      <LiveVideoPlayer
-        stream={cam.stream}
-        className="w-full h-full object-contain"
-        muted={true}
-      />
+      {cam.backup&&cam.previewUrl?<img src={cam.previewUrl} className="w-full h-full object-contain" alt="Encrypted cloud camera preview · video only"/>:cam.stream?<LiveVideoPlayer stream={cam.stream} className="w-full h-full object-contain" muted={true}/>:null}
 
       {/* Bottom Controls Bar */}
       <div className="absolute bottom-0 left-0 right-0 p-4 md:p-6 bg-gradient-to-t from-black/95 via-black/80 to-transparent flex flex-col md:flex-row items-end md:items-center justify-between gap-4">
@@ -430,15 +426,17 @@ const CameraMonitor: React.FC = () => {
   const [myFeedId,setMyFeedId]=useState(''),[localStream,setLocalStream]=useState<MediaStream|null>(null),[activeViewers,setActiveViewers]=useState<string[]>([]);
   const [scoutReady,setScoutReady]=useState(false),[scoutMessage,setScoutMessage]=useState(''),[isStealthMode,setIsStealthMode]=useState(false),[incomingMessage,setIncomingMessage]=useState<string|null>(null);
   const [targetIdInput,setTargetIdInput]=useState(''),[connectedCameras,setConnectedCameras]=useState<ConnectedCamera[]>([]),[expandedCameraId,setExpandedCameraId]=useState<string|null>(null);
-  const host=useRef<ElfCameraHost|null>(null),viewers=useRef(new Map<string,ElfCameraViewer>()),joining=useRef(''),readyFeeds=useRef(new Set<string>());
+  const [backupCode,setBackupCode]=useState(''),[backupStatus,setBackupStatus]=useState('');
+  const cloudHost=useRef<ElfCloudHost|null>(null);
+  const host=useRef<ElfCameraHost|null>(null),viewers=useRef(new Map<string,ElfCameraViewer|ElfCloudViewer>()),joining=useRef(''),readyFeeds=useRef(new Set<string>());
   const localStreamRef=useRef<MediaStream|null>(null),facingModeRef=useRef<'user'|'environment'>('environment'),generation=useRef(0),flipping=useRef(false),starting=useRef(false),testStop=useRef<(()=>void)|null>(null);
   const wantWakeLockRef=useRef(false),wakeLockRef=useRef<any>(null),stealthTapRef=useRef({time:0}),messageTimeoutRef=useRef<ReturnType<typeof setTimeout>|null>(null);
   const updateLocalStream=(stream:MediaStream|null)=>{localStreamRef.current=stream;setLocalStream(stream);};
   const requestWakeLock=async()=>{if(!wantWakeLockRef.current||document.visibilityState!=='visible')return;try{if((navigator as any).wakeLock&&(!wakeLockRef.current||wakeLockRef.current.released)){const lock=await (navigator as any).wakeLock.request('screen');if(wantWakeLockRef.current)wakeLockRef.current=lock;else void lock.release().catch(()=>{});}}catch{}};
-  const cleanup=()=>{++generation.current;starting.current=false;flipping.current=false;wantWakeLockRef.current=false;host.current?.close();host.current=null;for(const remote of viewers.current.values())remote.close();viewers.current.clear();joining.current='';readyFeeds.current.clear();localStreamRef.current?.getTracks().forEach(x=>x.stop());localStreamRef.current=null;testStop.current?.();testStop.current=null;try{void wakeLockRef.current?.release().catch(()=>{});}catch{}wakeLockRef.current=null;if(messageTimeoutRef.current)clearTimeout(messageTimeoutRef.current);};
+  const cleanup=()=>{++generation.current;starting.current=false;flipping.current=false;wantWakeLockRef.current=false;host.current?.close();host.current=null;cloudHost.current?.close();cloudHost.current=null;for(const remote of viewers.current.values())remote.close();viewers.current.clear();joining.current='';readyFeeds.current.clear();localStreamRef.current?.getTracks().forEach(x=>x.stop());localStreamRef.current=null;testStop.current?.();testStop.current=null;try{void wakeLockRef.current?.release().catch(()=>{});}catch{}wakeLockRef.current=null;if(messageTimeoutRef.current)clearTimeout(messageTimeoutRef.current);};
   useEffect(()=>{localStorage.setItem('monitor_role',role);},[role]);
   useEffect(()=>{const visible=()=>{if(document.visibilityState==='visible')void requestWakeLock();};document.addEventListener('visibilitychange',visible);window.addEventListener('pagehide',cleanup);return()=>{document.removeEventListener('visibilitychange',visible);window.removeEventListener('pagehide',cleanup);cleanup();};},[]);
-  const exitRole=()=>{cleanup();setLocalStream(null);setMyFeedId('');setScoutReady(false);setConnectedCameras([]);setActiveViewers([]);setExpandedCameraId(null);setIncomingMessage(null);setIsStealthMode(false);setConnMessage('');setConnStatus('idle');setRole('idle');};
+  const exitRole=()=>{cleanup();setLocalStream(null);setMyFeedId('');setScoutReady(false);setBackupCode('');setBackupStatus('');setConnectedCameras([]);setActiveViewers([]);setExpandedCameraId(null);setIncomingMessage(null);setIsStealthMode(false);setConnMessage('');setConnStatus('idle');setRole('idle');};
   const getCamera=async(mode:'user'|'environment',audio=true)=>{
     const video={facingMode:{ideal:mode},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
     if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera permission is unavailable. Open this site using HTTPS.');
@@ -453,8 +451,8 @@ const CameraMonitor: React.FC = () => {
       try{next=await getCamera(mode,false);}catch{old.getVideoTracks().forEach(t=>t.stop());next=await getCamera(mode,false);}
       if(token!==generation.current){next.getTracks().forEach(t=>t.stop());return;}
       const combined=new MediaStream([...next.getVideoTracks(),...old.getAudioTracks().filter(t=>t.readyState==='live')]);await host.current?.replaceStream(combined);if(token!==generation.current){combined.getTracks().forEach(t=>t.stop());return;}
-      updateLocalStream(combined);facingModeRef.current=mode;old.getVideoTracks().forEach(t=>t.stop());setScoutMessage(T('Camera flipped','Câmara invertida'));
-    }catch{if(token===generation.current){setScoutMessage(T('Could not switch camera','Não foi possível mudar a câmara'));if(!old.getVideoTracks().some(t=>t.readyState==='live')){try{const recover=await getCamera(facingModeRef.current,false);if(token!==generation.current){recover.getTracks().forEach(t=>t.stop());return;}const stream=new MediaStream([...recover.getVideoTracks(),...old.getAudioTracks().filter(t=>t.readyState==='live')]);await host.current?.replaceStream(stream);updateLocalStream(stream);}catch{setScoutMessage(T('Camera stopped. Exit and restart Scout Elf.','Câmara parada. Reinicia o Elfo.'));}}}}finally{flipping.current=false;}
+      cloudHost.current?.replaceStream(combined);updateLocalStream(combined);facingModeRef.current=mode;old.getVideoTracks().forEach(t=>t.stop());setScoutMessage(T('Camera flipped','Câmara invertida'));
+    }catch{if(token===generation.current){setScoutMessage(T('Could not switch camera','Não foi possível mudar a câmara'));if(!old.getVideoTracks().some(t=>t.readyState==='live')){try{const recover=await getCamera(facingModeRef.current,false);if(token!==generation.current){recover.getTracks().forEach(t=>t.stop());return;}const stream=new MediaStream([...recover.getVideoTracks(),...old.getAudioTracks().filter(t=>t.readyState==='live')]);await host.current?.replaceStream(stream);cloudHost.current?.replaceStream(stream);updateLocalStream(stream);}catch{setScoutMessage(T('Camera stopped. Exit and restart Scout Elf.','Câmara parada. Reinicia o Elfo.'));}}}}finally{flipping.current=false;}
   };
   const startCamera=async()=>{
     if(starting.current||host.current)return;starting.current=true;const token=++generation.current;setRole('camera');setScoutReady(false);setMyFeedId('');setScoutMessage(T('Starting camera…','A iniciar a câmara…'));setConnMessage('');
@@ -464,17 +462,18 @@ const CameraMonitor: React.FC = () => {
     }catch(err){if(token===generation.current){exitRole();setConnStatus('error');setConnMessage((err as Error)?.message||T('Camera unavailable. Allow camera access and retry.','Câmara indisponível. Permite acesso e tenta novamente.'));}}
     finally{if(token===generation.current)starting.current=false;}
   };
+  const toggleBackup=()=>{if(cloudHost.current){cloudHost.current.close();cloudHost.current=null;setBackupCode('');setBackupStatus('');return;}if(!localStreamRef.current)return;setBackupStatus(T('Starting encrypted preview…','A iniciar pré-visualização encriptada…'));const backup=new ElfCloudHost(localStreamRef.current,(status,code)=>{if(cloudHost.current===backup){setBackupStatus(status);setBackupCode(code);}},command=>{if(command.type==='SWITCH_CAMERA')void switchCamera();else if(command.type==='MESSAGE'&&command.text)handleIncomingMessage(command.text);});cloudHost.current=backup;void backup.start();};
   const handleStealthTap=()=>{const now=Date.now();if(now-stealthTapRef.current.time<350)setIsStealthMode(false);stealthTapRef.current.time=now;};
   const stopCamera=exitRole;
   const initViewer=()=>{setRole('viewer');setConnStatus('idle');setConnMessage('');};
   const onViewerUpdate=(code:string,update:ViewerUpdate)=>{
     if(!viewers.current.has(code))return;
-    if(update.state==='live'&&update.stream){readyFeeds.current.add(code);setConnectedCameras(prev=>{const exists=prev.find(x=>x.id===code);const row:ConnectedCamera={id:code,peerId:code,stream:update.stream!,isMuted:exists?.isMuted??true,volume:exists?.volume??1,dataConnStatus:update.control?'connected':'reconnecting',status:'live'};return exists?prev.map(x=>x.id===code?row:x):[...prev,row];});if(joining.current===code){joining.current='';setTargetIdInput('');setConnStatus('idle');setConnMessage('');}return;}
+    if(update.state==='live'&&(update.stream||update.previewUrl)){readyFeeds.current.add(code);setConnectedCameras(prev=>{const exists=prev.find(x=>x.id===code);const row:ConnectedCamera={id:code,peerId:code,stream:update.stream,previewUrl:update.previewUrl,backup:update.backup,isMuted:update.backup?true:exists?.isMuted??true,volume:exists?.volume??1,dataConnStatus:update.control?'connected':'reconnecting',status:'live'};return exists?prev.map(x=>x.id===code?row:x):[...prev,row];});if(joining.current===code){joining.current='';setTargetIdInput('');setConnStatus('idle');setConnMessage('');}return;}
     setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,status:update.state==='error'?'error':'reconnecting',message:update.message,dataConnStatus:update.state==='error'?'disconnected':'reconnecting'}:x));
     if(joining.current===code){setConnStatus(update.state==='error'?'error':update.state==='locating'?'locating':'requesting');setConnMessage(update.message);if(update.state==='error')joining.current='';}
   };
-  const requestFeed=(event?:React.FormEvent)=>{event?.preventDefault();const code=normalizeCode(targetIdInput);if(!validCode(code)){setConnStatus('error');setConnMessage(T('Enter a valid four-character code.','Insere um código válido de quatro caracteres.'));return;}if(joining.current)return;if(readyFeeds.current.has(code)){setConnMessage(T('Feed already added.','Feed já adicionado.'));setConnStatus('success');return;}
-    viewers.current.get(code)?.close();joining.current=code;const client=new ElfCameraViewer(code,update=>onViewerUpdate(code,update));viewers.current.set(code,client);setConnStatus('locating');setConnMessage(T('Finding Scout Elf…','A procurar o Elfo…'));client.start();};
+  const requestFeed=(event?:React.FormEvent)=>{event?.preventDefault();const code=normalizeBackupCode(targetIdInput);if(!validCode(code)&&!validBackupCode(code)){setConnStatus('error');setConnMessage(T('Enter the 4-character code or 20-character cloud code.','Insere o código de 4 caracteres ou o código cloud de 20 caracteres.'));return;}if(joining.current)return;if(readyFeeds.current.has(code)){setConnMessage(T('Feed already added.','Feed já adicionado.'));setConnStatus('success');return;}
+    viewers.current.get(code)?.close();joining.current=code;const client=validBackupCode(code)?new ElfCloudViewer(code,update=>onViewerUpdate(code,update)):new ElfCameraViewer(code,update=>onViewerUpdate(code,update));viewers.current.set(code,client);setConnStatus('locating');setConnMessage(T('Finding Scout Elf…','A procurar o Elfo…'));client.start();};
   const retryFeed=(code:string)=>{const remote=viewers.current.get(code);if(remote){remote.retryNow();}};
   const removeCamera=(code:string)=>{viewers.current.get(code)?.close();viewers.current.delete(code);readyFeeds.current.delete(code);if(joining.current===code){joining.current='';setConnStatus('idle');setConnMessage('');}setConnectedCameras(prev=>prev.filter(x=>x.id!==code));setExpandedCameraId(prev=>prev===code?null:prev);};
   const toggleMute=(code:string)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,isMuted:!x.isMuted}:x));
@@ -545,6 +544,8 @@ const CameraMonitor: React.FC = () => {
                 <p className="text-[10px] text-amber-400 uppercase tracking-widest mb-1 font-bold">{t('feedId')}</p>
                 <p className="text-4xl font-mono font-black text-white tracking-[0.2em] drop-shadow-lg">{scoutReady?myFeedId:'····'}</p><p className="text-xs text-amber-100 mt-2 max-w-[190px]" role="status">{scoutMessage}</p>
               </div>
+              <button type="button" className="mt-2 text-xs text-white bg-black/80 border border-amber-500/60 px-3 py-2 rounded-lg" onClick={toggleBackup} disabled={!localStream}>{backupStatus?T('Stop cloud preview','Parar preview cloud'):T('Enable cloud preview','Ativar preview cloud')}</button>
+              {backupStatus&&<div className="bg-black/80 rounded-lg p-2 mt-1 text-xs text-amber-100 max-w-[260px]"><p role="status">{backupStatus}</p>{backupCode&&<><p className="font-mono break-all text-base font-bold mt-1" data-testid="cloud-preview-code">{backupCode}</p><button className="text-xs underline mt-1" onClick={()=>void navigator.clipboard.writeText(backupCode).catch(()=>{})}>Copy cloud code</button></>}<p className="text-[10px] mt-1">{T('Encrypted backup · 1 fps · no audio','Reserva encriptada · 1 fps · sem áudio')}</p></div>}
               <p className="text-[10px] text-red-500 font-bold uppercase tracking-widest mt-2 text-right bg-black/50 p-1 rounded">
                  Keep this page open · do not lock screen
               </p>
@@ -616,17 +617,17 @@ const CameraMonitor: React.FC = () => {
             <form onSubmit={requestFeed} className="relative group flex items-center shadow-lg">
               <input
                 type="text"
-                maxLength={4}
+                maxLength={24}
                 placeholder="CODE"
                 value={targetIdInput}
-                onChange={(e) => setTargetIdInput(normalizeCode(e.target.value))}
+                onChange={(e) => setTargetIdInput(normalizeBackupCode(e.target.value))}
                 aria-label="Sleigh Code" autoCapitalize="characters" autoComplete="off" spellCheck={false}
                 disabled={connStatus !== 'idle' && connStatus !== 'error' && connStatus !== 'success'}
-                className="bg-black/60 border border-emerald-500/30 rounded-l-lg pl-3 pr-2 py-2 text-sm text-emerald-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-400 focus:bg-black/80 uppercase font-mono w-24 focus:w-32 tracking-widest transition-all disabled:opacity-50"
+                className="bg-black/60 border border-emerald-500/30 rounded-l-lg pl-3 pr-2 py-2 text-sm text-emerald-100 placeholder-emerald-700 focus:outline-none focus:border-emerald-400 focus:bg-black/80 uppercase font-mono w-24 focus:w-40 tracking-widest transition-all disabled:opacity-50"
               />
               <button
                 type="submit" aria-label="Connect camera"
-                disabled={targetIdInput.length < 4 || !!joining.current}
+                disabled={![4,20].includes(targetIdInput.length)||!!joining.current}
                 className="bg-emerald-700 hover:bg-emerald-600 disabled:bg-emerald-900 disabled:cursor-not-allowed text-white px-3 py-2 rounded-r-lg border-y border-r border-emerald-500/30 transition-colors flex items-center justify-center"
               >
                 <Plus className="w-4 h-4" />

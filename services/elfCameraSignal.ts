@@ -67,7 +67,7 @@ export class ElfCameraHost {
   private async endRoom(code:string){try{await runTransaction(db,async tx=>{const snap=await tx.get(roomDoc(code));if(snap.data()?.sessionId===this.session)tx.update(roomDoc(code),{active:false,lastSeen:serverTimestamp(),viewers:{}});});}catch{}}
   close(){if(this.closed)return;this.closed=true;if(this.timer)clearInterval(this.timer);this.unsubscribe();for(const link of [...this.links.values()])this.drop(link);if(this.code)void this.endRoom(this.code);}
 }
-export type ViewerUpdate={state:'locating'|'requesting'|'live'|'reconnecting'|'error';message:string;stream:MediaStream|null;control:boolean};
+export type ViewerUpdate={state:'locating'|'requesting'|'live'|'reconnecting'|'error';message:string;stream:MediaStream|null;control:boolean;previewUrl?:string;backup?:boolean};
 export class ElfCameraViewer {
   private code:string;private closed=false;private pc:RTCPeerConnection|null=null;private channel:RTCDataChannel|null=null;private session='';private id='';private stream:MediaStream|null=null;private unsub:()=>void=()=>{};private unsubRoom:()=>void=()=>{};private attempt=0;private token=0;private retryTimer:ReturnType<typeof setTimeout>|null=null;private connectTimer:ReturnType<typeof setTimeout>|null=null;private lostTimer:ReturnType<typeof setTimeout>|null=null;private heartbeat:ReturnType<typeof setInterval>|null=null;private state:ViewerUpdate['state']='locating';private connected=false;
   constructor(code:string,private observe:(status:ViewerUpdate)=>void){this.code=normalizeCode(code);}
