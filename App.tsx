@@ -6,6 +6,7 @@ import SantaCountdown from './components/SantaCountdown';
 import HierarchyTerminal from './components/HierarchyTerminal';
 import CameraMonitor from './components/CameraMonitor';
 import AudienceSignals from './components/AudienceSignals';
+import TheaterPlayer from './components/TheaterPlayer';
 import { useLanguage } from './contexts/LanguageContext';
 import { Globe } from 'lucide-react';
 
@@ -56,6 +57,13 @@ const App: React.FC = () => {
         {/* Bento Grid Layout */}
         <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8 max-w-7xl mx-auto ${isAssistantMode ? 'h-full block' : ''}`}>
           
+          {/* Dedicated manual theater music controls; original dashboard remains unchanged. */}
+          {!isAssistantMode && (
+            <div className="md:col-span-2 lg:col-span-3">
+              <TheaterPlayer />
+            </div>
+          )}
+
           {/* Main Live Feed Feature */}
           <div className={`${isAssistantMode ? 'fixed inset-0 z-50 p-0 m-0' : 'lg:col-span-1 h-full'}`}>
              <BilingualAnnouncer 
