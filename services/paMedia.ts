@@ -1,5 +1,6 @@
 import {doc,onSnapshot,runTransaction,serverTimestamp,setDoc} from 'firebase/firestore';
 import {db} from './firebase';
+import {rawMicConstraints} from './opsAudio';
 const stateDoc=doc(db,'state','pa_announcement');
 export const PA_RECORDING='/pa/announcement.m4a';
 export const PA_OUTPUT_KEY='npcc26_pa_output';
@@ -15,7 +16,7 @@ export function newAudioContext():AudioContext{
   const Ctx=window.AudioContext||(window as any).webkitAudioContext;if(!Ctx)throw new Error('Audio unavailable');return new Ctx();
 }
 export function micConstraints(device:string):MediaStreamConstraints{
-  return {audio:{...(device&&device!=='default'?{deviceId:{exact:device}}:{}),echoCancellation:true,noiseSuppression:true,autoGainControl:false},video:false};
+  return rawMicConstraints(device);
 }
 export async function routeContext(ctx:AudioContext,device:string){
   if(device&&device!=='default'){

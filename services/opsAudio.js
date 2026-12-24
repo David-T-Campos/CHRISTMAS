@@ -23,13 +23,21 @@ export function measure(samples) {
   for(const sample of samples){sum+=sample*sample;peak=Math.max(peak,Math.abs(sample));}
   return {rms:Math.sqrt(sum/Math.max(1,samples.length)),peak};
 }
+export const PA_MIN_GAIN = 0.25;
+export const PA_MAX_GAIN = 24;
+export function rawMicConstraints(device) {
+  // No voice activity gating, noise suppression, echo cancellation or automatic
+  // gain control: keep quiet consonants and the starts/ends of every word.
+  return {audio:{...(device&&device!=='default'?{deviceId:{exact:device}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false};
+}
 export function calibratedGain(frames) {
-  // Use real voiced windows, rather than silence between words. Keep ample
-  // peak headroom and cap amplification; a compressor also guards live output.
-  const voiced=frames.filter(f=>Number.isFinite(f.rms)&&f.rms>=0.006);
+  // Only ignore near-silence when MEASURING calibration, never in the live graph.
+  // Aim for a much stronger nominal level, with controlled peak compression.
+  const voiced=frames.filter(f=>Number.isFinite(f.rms)&&Number.isFinite(f.peak)&&f.rms>=0.0025);
   if(voiced.length<5)return null;
   const sorted=voiced.map(f=>f.rms).sort((a,b)=>a-b);
-  const representative=sorted[Math.floor((sorted.length-1)*0.7)];
-  const peak=Math.max(...voiced.map(f=>f.peak),0.01);
-  return Math.round(clamp(Math.min(0.115/representative,0.72/peak),0.2,4)*100)/100;
+  const representative=sorted[Math.floor((sorted.length-1)*0.65)];
+  const peaks=voiced.map(f=>f.peak).sort((a,b)=>a-b);
+  const typicalPeak=Math.max(peaks[Math.floor((peaks.length-1)*0.9)],0.004);
+  return Math.round(clamp(Math.min(0.24/representative,1.4/typicalPeak),PA_MIN_GAIN,PA_MAX_GAIN)*100)/100;
 }
