@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import Snowfall from './components/Snowfall';
 import BilingualAnnouncer from './components/BilingualAnnouncer';
-import EventTracker from './components/EventTracker';
-import SantaCountdown from './components/SantaCountdown';
+import DanceMusic from './components/DanceMusic';
+import PAConsole from './components/PAConsole';
 import HierarchyTerminal from './components/HierarchyTerminal';
 import CameraMonitor from './components/CameraMonitor';
 import AudienceSignals from './components/AudienceSignals';
@@ -75,14 +75,14 @@ const App: React.FC = () => {
           {/* Other Components - Hidden in Assistant Mode */}
           {!isAssistantMode && (
             <>
-              {/* Event Status */}
+              {/* Dance music — independent, manually cued songs */}
               <div className="lg:col-span-1 h-full">
-                <EventTracker />
+                <DanceMusic />
               </div>
 
-              {/* Santa Countdown */}
+              {/* PA microphone and recorded announcement */}
               <div className="lg:col-span-1 h-full">
-                <SantaCountdown />
+                <PAConsole />
               </div>
 
               {/* Camera Monitor - Spans Full Width */}

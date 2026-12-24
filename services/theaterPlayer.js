@@ -24,6 +24,9 @@ export class TheaterPlayer {
     this.urls = new Map();
     this.preloader = null;
     this.preparationFailed = false;
+    this.outputId = 'default';
+    this.routedDevice = 'default';
+    this.outputError = false;
   }
   async prepare() {
     if (this.preloader || this.disposed || typeof fetch !== 'function') return;
@@ -41,6 +44,22 @@ export class TheaterPlayer {
       // Direct streaming still works if browser preloading fails.
       if (!controller.signal.aborted) this.preparationFailed = true;
     }
+  }
+  async ensureOutput() {
+    if(this.outputId===this.routedDevice)return;
+    if(!this.ctx||typeof this.ctx.setSinkId!=='function')throw new Error('speaker');
+    const id=this.outputId;
+    try{await this.ctx.setSinkId(id==='default'?'':id);this.routedDevice=id;}
+    catch{throw new Error('speaker');}
+  }
+  async configureOutput(id) {
+    if(this.disposed)throw new Error('speaker');
+    const previous=this.outputId;
+    try {
+      if(!this.ctx)this.ctx=this.createContext();
+      const unlocked=this.ctx.state!=='running'?this.ctx.resume():Promise.resolve();unlocked.catch(()=>{});
+      this.outputId=id||'default';await Promise.all([unlocked,this.ensureOutput()]);this.outputError=false;
+    } catch(e) {this.outputId=previous;this.outputError=true;throw e;}
   }
   now() { return this.ctx?.currentTime ?? 0; }
   isPlaying(entry) { return !!entry && !entry.audio.paused && !entry.audio.ended && !entry.released; }
@@ -87,7 +106,7 @@ export class TheaterPlayer {
     this.tick();
     this.clearPending();
     this.clearOutgoing();
-    this.error = false;
+    this.error = false;this.outputError=false;
     const prior = this.active;
     const previousIndex = prior?.index ?? this.index;
     this.index = index;
@@ -99,10 +118,12 @@ export class TheaterPlayer {
       const unlocked = this.ctx.state !== 'running' ? this.ctx.resume() : Promise.resolve();
       // Observe a rejected resume even if constructing the media source throws.
       unlocked.catch(()=>{});
-      entry = this.make(index, transition ? 0 : 1);
+      const needsRoute=this.outputId!==this.routedDevice;
+      const routed=this.ensureOutput();routed.catch(()=>{});
+      entry = this.make(index, transition || needsRoute ? 0 : 1);
       this.pending = entry;
       const started = entry.audio.play();
-      await Promise.all([unlocked, started]);
+      await Promise.all([unlocked, started, routed]);
       if (this.disposed || this.pending !== entry) {this.release(entry);return false;}
       this.pending = null;
       this.active = entry;
@@ -114,13 +135,16 @@ export class TheaterPlayer {
           this.ramp(prior, 0, seconds);
           this.outgoing = {entry:prior, until:this.now()+seconds};
         } else this.release(prior);
-      } else this.release(prior);
+      } else {
+        this.release(prior);
+        if(needsRoute){try{entry.audio.currentTime=0;}catch{}this.ramp(entry,1);}
+      }
       return true;
     } catch (e) {
       if (this.disposed || (entry && this.pending !== entry)) {this.release(entry);return false;}
       this.clearPending();
       if (entry) this.release(entry);
-      this.error = true;
+      this.error = true;this.outputError=e?.message==='speaker';
       if (this.isPlaying(prior)) {this.active = prior; this.index = prior.index;this.status = 'playing';}
       else {this.release(prior);this.active = null;this.index = previousIndex;this.status = 'ready';}
       return false;
@@ -163,7 +187,7 @@ export class TheaterPlayer {
     const current = this.active?.index === this.index ? this.active : null;
     const duration = current && finite(current.audio.duration) && current.audio.duration > 0 ? current.audio.duration : track.duration;
     const elapsed = this.status === 'finished' ? duration : current && finite(current.audio.currentTime) ? Math.min(duration,current.audio.currentTime) : 0;
-    return {index:this.index, status:this.status, elapsed, duration, error:this.error, prepared:this.urls.size, preparing:!!this.preloader && !this.preparationFailed && this.urls.size<this.tracks.length, transitioning:!!this.outgoing || !!(current && current.ramp.end > this.now() && this.status==='playing')};
+    return {index:this.index, status:this.status, elapsed, duration, error:this.error, outputError:this.outputError, prepared:this.urls.size, preparing:!!this.preloader && !this.preparationFailed && this.urls.size<this.tracks.length, transitioning:!!this.outgoing || !!(current && current.ramp.end > this.now() && this.status==='playing')};
   }
   dispose() {
     this.stop();this.disposed = true;

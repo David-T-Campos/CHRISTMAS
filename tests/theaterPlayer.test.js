@@ -64,3 +64,10 @@ test('rapid skip disposes obsolete fades and starts only the desired cue',async(
 test('failed next start keeps the prior song playing',async()=>{
   let n=0;const {transport:t}=setup(()=>{const a=new FakeAudio();if(n++===1)a.play=()=>Promise.reject(new Error('failed'));return a});await t.play();const old=t.active;assert.equal(await t.next(),false);assert.equal(t.active,old);assert.equal(t.index,0);assert.equal(t.snapshot().error,true);
 });
+
+test('chosen output is routed before playback and first cue stays full volume',async()=>{
+  const {transport:t,ctx}=setup();const routed=[];ctx.setSinkId=async id=>{routed.push(id)};await t.configureOutput('living-room-speaker');assert.deepEqual(routed,['living-room-speaker']);await t.play();assert.equal(t.gainAt(t.active),1);assert.equal(t.active.gain.gain.calls.filter(x=>x[0]==='ramp').length,0);assert.equal(t.routedDevice,'living-room-speaker');
+});
+test('unavailable persisted output fails silently instead of playing on the wrong device',async()=>{
+  const {transport:t,ctx,created}=setup();ctx.setSinkId=async()=>{throw new Error('device unavailable')};t.outputId='missing-speaker';assert.equal(await t.play(),false);assert.equal(t.snapshot().outputError,true);assert.ok(created.every(a=>a.paused));assert.equal(t.active,null);
+});
