@@ -5,6 +5,7 @@ import { ElfCameraHost, ElfCameraViewer, type ViewerUpdate } from '../services/e
 import { normalizeCode, validCode, normalizeBackupCode, validBackupCode } from '../services/elfCameraProtocol';
 import { ElfCloudHost, ElfCloudViewer } from '../services/elfCloudPreview';
 import { useLanguage } from '../contexts/LanguageContext';
+import { createElfSpeechAudio, clampBoost, effectiveBoost, NORMAL_BOOST_MAX } from '../services/elfSpeechAudio';
 
 // --- Types ---
 type MonitorRole = 'idle' | 'camera' | 'viewer';
@@ -17,7 +18,8 @@ interface ConnectedCamera {
   previewUrl?: string;
   backup?: boolean;
   isMuted: boolean;
-  volume: number; // Added for Audio Boost
+  volume: number; // Normal audio boost, restored when speech clarity is off
+  superHearing?: boolean;
   status?: 'live' | 'reconnecting' | 'error';
   message?: string;
   dataConnStatus: 'connected' | 'reconnecting' | 'disconnected';
@@ -150,81 +152,46 @@ const CameraGridItem: React.FC<{
   onRetry: () => void;
 }> = ({ cam, onExpand, onRemove, onToggleMute, onFlip, onRetry }) => {
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const processingRef = useRef<ReturnType<typeof createElfSpeechAudio> | null>(null);
+  const settingRef = useRef({volume:cam.volume, clarity:!!cam.superHearing});
+  settingRef.current = {volume:cam.volume, clarity:!!cam.superHearing};
 
-  // Consolidated Audio Lifecycle: Only create context when Unmuted to avoid hitting browser limits
+  // One receiver-side graph per unmuted feed; never touch the Scout microphone.
   useEffect(() => {
-    // 1. If muted, cleanup any existing context
-    if (cam.isMuted) {
-      if (audioCtxRef.current) {
-        try {
-            audioCtxRef.current.close();
-        } catch(e) {}
-        audioCtxRef.current = null;
-        gainNodeRef.current = null;
-      }
-      return;
-    }
-
-    // 2. If unmuted, initialize context
-    if (!cam.stream || cam.backup) return;
-
-    const initAudio = async () => {
-      try {
-        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-        const ctx = new AudioContextClass();
-        audioCtxRef.current = ctx;
-
-        // Ensure stream has active tracks
-        const audioTracks = cam.stream.getAudioTracks();
-        if (audioTracks.length === 0) {
-            console.warn("No audio tracks found in stream");
-            return;
-        }
-
-        const source = ctx.createMediaStreamSource(cam.stream);
-        const gain = ctx.createGain();
-        
-        // Initial volume set
-        gain.gain.value = cam.volume; 
-
-        source.connect(gain);
-        gain.connect(ctx.destination);
-        gainNodeRef.current = gain;
-        
-        // Ensure running
-        if (ctx.state === 'suspended') {
-            await ctx.resume();
-        }
-
-      } catch (e) {
-        console.error("Audio Context Init Failed:", e);
-      }
+    const stream=cam.stream;
+    if(cam.isMuted||cam.backup||!stream||cam.status!=='live')return;
+    let disposed=false;
+    const initAudio=()=>{
+      if(disposed||audioCtxRef.current||!stream.getAudioTracks().some(t=>t.readyState==='live'))return;
+      try{
+        const AudioContextClass=window.AudioContext||(window as any).webkitAudioContext;
+        const ctx:AudioContext=new AudioContextClass();
+        audioCtxRef.current=ctx;
+        const source=ctx.createMediaStreamSource(stream);
+        const processing=createElfSpeechAudio(ctx,source);
+        processingRef.current=processing;
+        // A short ramp avoids a jump when the receiver is unmuted.
+        processing.setMode(settingRef.current.volume,settingRef.current.clarity);
+        if(ctx.state==='suspended')void ctx.resume().catch(()=>{});
+      }catch(e){console.error('Camera audio unavailable',e);if(audioCtxRef.current)void audioCtxRef.current.close().catch(()=>{});audioCtxRef.current=null;}
     };
-
+    const resume=()=>{const ctx=audioCtxRef.current;if(ctx?.state==='suspended')void ctx.resume().catch(()=>{});};
     initAudio();
-
-    return () => {
-      if (audioCtxRef.current) {
-        try {
-            audioCtxRef.current.close();
-        } catch(e) {}
-        audioCtxRef.current = null;
-      }
+    stream.addEventListener('addtrack',initAudio);
+    document.addEventListener('pointerdown',resume);
+    document.addEventListener('keydown',resume);
+    return()=>{
+      disposed=true;stream.removeEventListener('addtrack',initAudio);
+      document.removeEventListener('pointerdown',resume);document.removeEventListener('keydown',resume);
+      processingRef.current?.disconnect();processingRef.current=null;
+      const ctx=audioCtxRef.current;audioCtxRef.current=null;
+      if(ctx&&ctx.state!=='closed')void ctx.close().catch(()=>{});
     };
-  }, [cam.stream, cam.isMuted]); // Re-run if mute state changes or stream changes
+  },[cam.stream,cam.isMuted,cam.backup,cam.status]);
 
-  // Update Volume State (Audio Boost)
-  useEffect(() => {
-      if (gainNodeRef.current && audioCtxRef.current) {
-          try {
-             // Smooth transition for volume changes
-             gainNodeRef.current.gain.setTargetAtTime(cam.volume, audioCtxRef.current.currentTime, 0.1);
-          } catch(e) {
-             gainNodeRef.current.gain.value = cam.volume;
-          }
-      }
-  }, [cam.volume]);
+  useEffect(()=>{
+    processingRef.current?.setMode(cam.volume,!!cam.superHearing);
+  },[cam.volume,cam.superHearing]);
 
   return (
     <div className="relative group overflow-hidden bg-black rounded-lg border-2 border-amber-900/50 hover:border-amber-500/50 shadow-lg transition-all duration-300 w-full h-full">
@@ -278,9 +245,14 @@ const ExpandedCameraView: React.FC<{
   onToggleMute: () => void;
   onFlip: () => void;
   onUpdateVolume: (val: number) => void;
+  onToggleSuperHearing: () => void;
   onSendMessage: (text: string) => void;
-}> = ({ cam, onClose, onToggleMute, onFlip, onUpdateVolume, onSendMessage }) => {
+}> = ({ cam, onClose, onToggleMute, onFlip, onUpdateVolume, onToggleSuperHearing, onSendMessage }) => {
   const [message, setMessage] = useState('');
+  const {language}=useLanguage();
+  const pt=language==='pt';
+  const hasAudio=!cam.backup&&!!cam.stream?.getAudioTracks().some(t=>t.readyState==='live');
+  const audioDisabled=!hasAudio||cam.status!=='live';
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
@@ -328,7 +300,7 @@ const ExpandedCameraView: React.FC<{
 
           <button
             onClick={onToggleMute}
-            disabled={cam.backup}
+            disabled={audioDisabled}
             className={`flex items-center gap-2 px-3 md:px-4 py-2 rounded-full border backdrop-blur-md transition-all
               ${cam.isMuted
                 ? 'bg-red-900/40 border-red-500/50 text-red-300'
@@ -387,14 +359,16 @@ const ExpandedCameraView: React.FC<{
                     <Sliders className="w-4 h-4 text-emerald-400" />
                     <span className="text-[10px] text-emerald-200 font-bold uppercase tracking-widest">Audio Boost</span>
                 </div>
-                <span className="text-xs font-mono text-emerald-400 font-bold">{Math.round(cam.volume * 100)}%</span>
+                <span className="text-xs font-mono text-emerald-400 font-bold">{Math.round(effectiveBoost(cam.volume,!!cam.superHearing) * 100)}%</span>
              </div>
              
              <div className="flex items-center gap-3 w-full">
                  <input 
                     type="range"
                     min="0"
-                    max="8" // 800% boost max
+                    max={NORMAL_BOOST_MAX}
+                    aria-label="Audio Boost"
+                    disabled={audioDisabled||!!cam.superHearing}
                     step="0.1"
                     value={cam.volume}
                     onChange={(e) => onUpdateVolume(parseFloat(e.target.value))}
@@ -402,11 +376,17 @@ const ExpandedCameraView: React.FC<{
                  />
                  <button 
                     onClick={() => onUpdateVolume(4.0)} // Quick boost to 400%
+                    disabled={audioDisabled||!!cam.superHearing}
                     className="text-[10px] bg-emerald-900/50 text-emerald-300 px-2 py-1 rounded border border-emerald-500/30 hover:bg-emerald-800 transition-colors font-bold"
                  >
                     BOOST
                  </button>
+                 <button type="button" onClick={onToggleSuperHearing} aria-pressed={!!cam.superHearing} disabled={audioDisabled}
+                   className={`whitespace-nowrap text-[10px] px-3 py-2 rounded border font-bold transition-colors disabled:opacity-40 ${cam.superHearing?'bg-emerald-500 text-black border-emerald-300':'bg-emerald-900/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-800'}`}>
+                    {pt?'SUPER AUDIÇÃO':'SUPER HEARING'}
+                 </button>
              </div>
+             <p className="text-[10px] text-emerald-200/70 text-right" role="status">{audioDisabled?(pt?'Sem áudio disponível':'Audio unavailable'):cam.superHearing?(pt?'Clareza de voz · picos limitados':'Speech clarity · peaks limited'):(pt?'Ativa para tornar a fala mais clara':'Enable to clarify captured speech')}{hasAudio&&cam.isMuted?(pt?' · Som desligado':' · Muted'):''}</p>
         </div>
 
       </div>
@@ -468,8 +448,8 @@ const CameraMonitor: React.FC = () => {
   const initViewer=()=>{setRole('viewer');setConnStatus('idle');setConnMessage('');};
   const onViewerUpdate=(code:string,update:ViewerUpdate)=>{
     if(!viewers.current.has(code))return;
-    if(update.state==='live'&&(update.stream||update.previewUrl)){readyFeeds.current.add(code);setConnectedCameras(prev=>{const exists=prev.find(x=>x.id===code);const row:ConnectedCamera={id:code,peerId:code,stream:update.stream,previewUrl:update.previewUrl,backup:update.backup,isMuted:update.backup?true:exists?.isMuted??true,volume:exists?.volume??1,dataConnStatus:update.control?'connected':'reconnecting',status:'live'};return exists?prev.map(x=>x.id===code?row:x):[...prev,row];});if(joining.current===code){joining.current='';setTargetIdInput('');setConnStatus('idle');setConnMessage('');}return;}
-    setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,status:update.state==='error'?'error':'reconnecting',message:update.message,dataConnStatus:update.state==='error'?'disconnected':'reconnecting'}:x));
+    if(update.state==='live'&&(update.stream||update.previewUrl)){readyFeeds.current.add(code);setConnectedCameras(prev=>{const exists=prev.find(x=>x.id===code);const row:ConnectedCamera={id:code,peerId:code,stream:update.stream,previewUrl:update.previewUrl,backup:update.backup,isMuted:update.backup?true:exists?.isMuted??true,volume:exists?.volume??1,superHearing:!update.backup&&(exists?.superHearing??false),dataConnStatus:update.control?'connected':'reconnecting',status:'live'};return exists?prev.map(x=>x.id===code?row:x):[...prev,row];});if(joining.current===code){joining.current='';setTargetIdInput('');setConnStatus('idle');setConnMessage('');}return;}
+    setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,superHearing:false,status:update.state==='error'?'error':'reconnecting',message:update.message,dataConnStatus:update.state==='error'?'disconnected':'reconnecting'}:x));
     if(joining.current===code){setConnStatus(update.state==='error'?'error':update.state==='locating'?'locating':'requesting');setConnMessage(update.message);if(update.state==='error')joining.current='';}
   };
   const requestFeed=(event?:React.FormEvent)=>{event?.preventDefault();const code=normalizeBackupCode(targetIdInput);if(!validCode(code)&&!validBackupCode(code)){setConnStatus('error');setConnMessage(T('Enter the 4-character code or 20-character cloud code.','Insere o código de 4 caracteres ou o código cloud de 20 caracteres.'));return;}if(joining.current)return;if(readyFeeds.current.has(code)){setConnMessage(T('Feed already added.','Feed já adicionado.'));setConnStatus('success');return;}
@@ -477,7 +457,8 @@ const CameraMonitor: React.FC = () => {
   const retryFeed=(code:string)=>{const remote=viewers.current.get(code);if(remote){remote.retryNow();}};
   const removeCamera=(code:string)=>{viewers.current.get(code)?.close();viewers.current.delete(code);readyFeeds.current.delete(code);if(joining.current===code){joining.current='';setConnStatus('idle');setConnMessage('');}setConnectedCameras(prev=>prev.filter(x=>x.id!==code));setExpandedCameraId(prev=>prev===code?null:prev);};
   const toggleMute=(code:string)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,isMuted:!x.isMuted}:x));
-  const updateVolume=(code:string,volume:number)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,volume}:x));
+  const updateVolume=(code:string,volume:number)=>setConnectedCameras(prev=>prev.map(x=>x.id===code?{...x,volume:clampBoost(volume)}:x));
+  const toggleSuperHearing=(code:string)=>setConnectedCameras(prev=>prev.map(x=>x.id===code&&!x.backup&&x.status==='live'&&x.stream?.getAudioTracks().some(t=>t.readyState==='live')?{...x,superHearing:!x.superHearing}:x));
   const sendFlipCommand=(code:string)=>{if(!viewers.current.get(code)?.send({type:'SWITCH_CAMERA'})){setConnStatus('error');setConnMessage(T('Camera control is reconnecting.','Controlo da câmara a reconectar.'));}};
   const sendTextMessage=(code:string,text:string)=>{if(!viewers.current.get(code)?.send({type:'MESSAGE',text:text.slice(0,300)})){setConnStatus('error');setConnMessage(T('Camera control is reconnecting.','Controlo da câmara a reconectar.'));}};
 
@@ -727,6 +708,7 @@ const CameraMonitor: React.FC = () => {
             onToggleMute={() => toggleMute(cam.id)}
             onFlip={() => sendFlipCommand(cam.id)}
             onUpdateVolume={(val) => updateVolume(cam.id, val)}
+            onToggleSuperHearing={() => toggleSuperHearing(cam.id)}
             onSendMessage={(text) => sendTextMessage(cam.id, text)}
           />
         ) : null;
