@@ -1,12 +1,13 @@
 import { Bytes, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { waveform } from './opsAudio';
+import { MAX_DANCE_BYTES, MAX_DANCE_SOURCE_BYTES, isMP4Source, isVideoSource, extractMP4Audio, pcmWave } from './danceVideo';
+export { MAX_DANCE_BYTES, MAX_DANCE_SOURCE_BYTES, isVideoSource } from './danceVideo';
 
 // The original Firebase project has Firestore but no configured Cloud Storage
 // bucket. Keep each binary part comfortably below Firestore's document limit.
-// This small, private-event library uses bounded audio files and local caching.
+// Videos are remuxed locally; only audio is cached/synced to Firestore.
 const PART=384*1024;
-export const MAX_DANCE_BYTES=25*1024*1024;
 export type DanceTrack={id:string;label:string;mime:string;size:number;duration:number;peaks:number[];parts:number;createdAt:number};
 export type CachedDance={track:DanceTrack;blob:Blob;synced:boolean};
 const indexDoc=doc(db,'state','dance_music_library');
@@ -31,17 +32,28 @@ export async function saveDance(record:CachedDance){
 }
 export const getCachedDance=(id:string)=>cacheRead<CachedDance|undefined>(s=>s.get(id));
 export const listCachedDance=()=>cacheRead<CachedDance[]>(s=>s.getAll());
-export async function inspectDance(file:File,label:string):Promise<DanceTrack>{
+export async function inspectDance(file:File,label:string):Promise<{track:DanceTrack;blob:Blob}>{
   const trimmed=label.trim();if(!trimmed||trimmed.length>100)throw new Error('label');
-  if(!file.size||file.size>MAX_DANCE_BYTES)throw new Error('size');
+  if(!file.size||file.size>MAX_DANCE_SOURCE_BYTES)throw new Error('source-size');
+  const video=isVideoSource(file),mp4=isMP4Source(file);
+  let blob:Blob=file, fallback=false;
+  // Lossless audio-track extraction does not load the video or transcode AAC.
+  if(mp4){try{blob=await extractMP4Audio(file);}catch(err){const reason=(err as Error)?.message;if(reason==='size'||reason==='no-audio')throw err;if(file.size>MAX_DANCE_BYTES)throw new Error('video-format');fallback=video;}}
+  else if(video){if(file.size>MAX_DANCE_BYTES)throw new Error('video-format');fallback=true;}
+  if(blob.size>MAX_DANCE_BYTES)throw new Error('size');
   const Ctx=window.AudioContext||(window as any).webkitAudioContext;
   if(!Ctx)throw new Error('format');
   const context=new Ctx();
   try {
-    const audio=await context.decodeAudioData(await file.arrayBuffer());
-    if(!Number.isFinite(audio.duration)||audio.duration<=0)throw new Error('format');
+    let audio:AudioBuffer;
+    try{audio=await context.decodeAudioData(await blob.arrayBuffer());}catch{throw new Error(video?'video-format':'format');}
+    if(!Number.isFinite(audio.duration)||audio.duration<=0)throw new Error('no-audio');
     const channels=Array.from({length:Math.min(audio.numberOfChannels,2)},(_,i)=>audio.getChannelData(i));
-    return {id:crypto.randomUUID().replace(/-/g,''),label:trimmed,mime:file.type||'audio/mpeg',size:file.size,duration:audio.duration,peaks:waveform(channels,96),parts:Math.ceil(file.size/PART),createdAt:Date.now()};
+    // If the original container could not be remuxed but the browser can decode
+    // it, keep only the decoded audio, never the source video in the cloud.
+    if(fallback)blob=pcmWave(audio);
+    const track={id:crypto.randomUUID().replace(/-/g,''),label:trimmed,mime:blob.type||'audio/mpeg',size:blob.size,duration:audio.duration,peaks:waveform(channels,96),parts:Math.ceil(blob.size/PART),createdAt:Date.now()};
+    return {track,blob};
   } finally {try{await context.close();}catch{}}
 }
 function validTracks(value:any):DanceTrack[]{return Array.isArray(value)?value.filter(t=>t&&/^[a-zA-Z0-9]{16,64}$/.test(t.id)&&typeof t.label==='string'&&Number.isFinite(t.duration)&&t.duration>0&&Number.isInteger(t.parts)&&t.parts>0&&t.parts<=Math.ceil(MAX_DANCE_BYTES/PART)&&Array.isArray(t.peaks)&&t.peaks.length===96):[];}
